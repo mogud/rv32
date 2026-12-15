@@ -1,0 +1,139 @@
+//! 最小 RAMFB 色卡，使用 QEMU virt 的 fw_cfg 目录和大端 DMA 描述符。
+import core.fmt
+import core.arch
+
+const FB: I64 = 0x80100000
+const WIDTH: I64 = 640
+const HEIGHT: I64 = 360
+const CFG: I64 = 0x807f0000
+const DESC: I64 = 0x807f0100
+const PORT: I64 = 0x10100000
+const FILE: String = "etc/ramfb"
+
+struct Serial {}
+
+def Serial: fmt.ByteWriter {
+	pub fun WriteByte(var self, b: U8) {
+		VolatileWrite(0x10000000 as *U8, b)
+	}
+}
+
+fun NextByte() -> I64 {
+	VolatileRead(PORT as *U8) as I64
+}
+
+fun NextWord(n: I64) -> I64 {
+	var value = 0
+	for _ in 0..n {
+		value = value * 256 + NextByte()
+	}
+	value
+}
+
+fun Find() -> I64 {
+	VolatileWrite((PORT + 8) as *U16, 0x1900 as U16)
+	let count = NextWord(4)
+	if count > 4096 { return 0 }
+	for _ in 0..count {
+		let size = NextWord(4)
+		let selector = NextWord(2)
+		_ = NextWord(2)
+		var ok = size == 28
+		for i in 0..56 {
+			let b = NextByte()
+			if i < FILE.Len() && FILE.ByteAt(i) as I64 != b {
+				ok = false
+			}
+			if i == FILE.Len() && b != 0 {
+				ok = false
+			}
+		}
+		if ok { return selector }
+	}
+	0
+}
+
+fun BE(ptr: I64, v: I64) {
+	for i in 0..4 {
+		VolatileWrite((ptr + i) as *U8, (v >> (3 - i) * 8 & 255) as U8)
+	}
+}
+
+fun Open(id: I64) -> Bool {
+	BE(CFG, 0)
+	BE(CFG + 4, FB)
+	BE(CFG + 8, 0x34325258)
+	BE(CFG + 12, 0)
+	BE(CFG + 16, WIDTH)
+	BE(CFG + 20, HEIGHT)
+	BE(CFG + 24, WIDTH * 4)
+	BE(DESC, id << 16 | 0x18)
+	BE(DESC + 4, 28)
+	BE(DESC + 8, 0)
+	BE(DESC + 12, CFG)
+	arch.Fence()
+	VolatileWrite((PORT + 16) as *U32, 0 as U32)
+	VolatileWrite((PORT + 20) as *U32, 0x00017f80 as U32)
+	arch.Fence()
+	VolatileRead(DESC as *U32) == 0 as U32
+}
+
+fun Block(x: I64, y: I64, w: I64, h: I64, c: I64) {
+	let pixels = FB as *U32
+	for row in y..y + h {
+		var p = pixels + (row * WIDTH + x)
+		var left = w as I32
+		for left > 0i32 {
+			*p = c as U32
+			p = p + 1
+			left -= 1i32
+		}
+	}
+}
+
+fun Letter(x: I64, rows: I64, c: I64) {
+	for j in 0..7 {
+		for i in 0..5 {
+			if rows & 1 << (6 - j) * 5 + 4 - i != 0 {
+				Block(x + i * 12, 132 + j * 12, 10, 10, c)
+			}
+		}
+	}
+}
+
+fun Paint() {
+	let palette: Array[I64, 8] = [0xe5effa, 0xf9ce60, 0x4fd6e6, 0x50e8b2, 0xaf92fc, 0xfd7f75, 0x538bea, 0x243952]
+	Block(0, 0, 640, 360, 0x0c1829)
+	for i in 0..8 {
+		Block(i * 80, 0, 80, 74, palette[i])
+		Block(i * 80, 286, 80, 74, (7 - i) * 0x202020)
+	}
+	for i in 0..32 {
+		Block(i * 20, 79, 1, 10, 0x455b75)
+		Block(i * 20, 271, 1, 10, 0x455b75)
+	}
+	Letter(179, 0x7a31f5251, 0xf4f8ff)
+	Letter(253, 0x46318c544, 0xf4f8ff)
+	Letter(327, 0x78217043e, 0x50e8b2)
+	Letter(401, 0x78217421f, 0x50e8b2)
+	Block(179, 230, 280, 2, 0x50e8b2)
+}
+
+pub fun Main() -> I64 {
+	var out = Serial{}
+	let id = Find()
+	if id == 0 {
+		fmt.WriteLine(var out, "no ramfb")
+		return 1
+	}
+	Paint()
+	if !Open(id) {
+		fmt.WriteLine(var out, "DMA failed")
+		return 2
+	}
+	fmt.WriteLine(var out, "RV32 | 640x360 XRGB8888 ready")
+	for true {
+		arch.Wfi()
+	}
+	0
+}

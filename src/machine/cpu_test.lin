@@ -1,0 +1,178 @@
+@file:When(BuildTarget.IS_TEST)
+@file:Unsafe
+
+import std.testing
+
+// 测试使用显式机器码，独立于被测编译器的 RV32 代码生成。
+fun Program(words: List[I64]) -> ^Board {
+	let b = New()
+	let p = b.ram as *U32
+	for i in 0..words.Len() {
+		p[i] = words[i] as U32
+	}
+	b.pc = BASE
+	b.status = RUN
+	b
+}
+
+@Test
+fun RegisterAndBudget(t: ^testing.Test) {
+	// addi x0,x0,123 / addi x1,x0,-1 / addi x2,x1,1 / srai x3,x1,4 / ebreak
+	let b = Program([0x07b00013, 0xfff00093, 0x00108113, 0x4040d193, 0x00100073])
+	defer Dispose(b)
+	t.Equal(Run(b, 0), 0)
+	t.Equal(Run(b, 3), 3)
+	t.Equal(Register(b, 0), 0)
+	t.Equal(Register(b, 1), MASK)
+	t.Equal(Register(b, 2), 0)
+	t.Equal(Register(b, 32), 0)
+	t.Equal(b.pc, BASE + 12)
+	t.Equal(Run(b, 8), 2)
+	t.Equal(Register(b, 3), MASK)
+	t.Equal(b.status, EXIT)
+	t.Equal(b.instructions, 5)
+	t.Equal(Run(b, 10), 0)
+}
+
+@Test
+fun MultiplyDivideCorners(t: ^testing.Test) {
+	t.Equal(MulDiv(0, MASK, 2), 0xfffffffe)
+	t.Equal(MulDiv(1, 0x80000000, 2), MASK)
+	t.Equal(MulDiv(2, MASK, MASK), MASK)
+	t.Equal(MulDiv(3, MASK, MASK), 0xfffffffe)
+	t.Equal(MulDiv(4, 0x80000000, MASK), 0x80000000)
+	t.Equal(MulDiv(6, 0x80000000, MASK), 0)
+	t.Equal(MulDiv(4, 0xfffffff9, 3), 0xfffffffe)
+	t.Equal(MulDiv(6, 0xfffffff9, 3), MASK)
+	t.Equal(MulDiv(5, MASK, 2), 0x7fffffff)
+	t.Equal(MulDiv(7, MASK, 2), 1)
+	for op in 4..8 {
+		t.Equal(MulDiv(op, 0x1234, 0), if op < 6 { MASK } else { 0x1234 })
+	}
+}
+
+@Test
+fun BranchJumpAndLink(t: ^testing.Test) {
+	// addi x1,zero,3 / addi x1,x1,-1 / bne x1,zero,-4 / jal x5,+8 / illegal / auipc x6,0 / ebreak
+	let b = Program([0x00300093, 0xfff08093, 0xfe009ee3, 0x008002ef, 0xffffffff, 0x00000317, 0x00100073])
+	defer Dispose(b)
+	t.Equal(Run(b, 100), 10)
+	t.Equal(b.status, EXIT)
+	t.Equal(Register(b, 1), 0)
+	t.Equal(Register(b, 5), BASE + 16)
+	t.Equal(Register(b, 6), BASE + 20)
+}
+
+@Test
+fun LoadsStoresAndSigns(t: ^testing.Test) {
+	// lui x1,0x80000 / addi x2,x0,-128 / sw x2,64(x1) / lb/lbu/lh/lhu/lw
+	let b = Program([0x800000b7, 0xf8000113, 0x0420a023, 0x04008183, 0x0400c203, 0x04009283, 0x0400d303, 0x0400a383, 0x00100073])
+	defer Dispose(b)
+	_ = Run(b, 20)
+	t.Equal(b.status, EXIT)
+	t.Equal(Register(b, 3), 0xffffff80)
+	t.Equal(Register(b, 4), 128)
+	t.Equal(Register(b, 5), 0xffffff80)
+	t.Equal(Register(b, 6), 0xff80)
+	t.Equal(Register(b, 7), 0xffffff80)
+	t.Equal(b.ram[64] as I64, 128)
+	t.Equal(b.ram[67] as I64, 255)
+}
+
+@Test
+fun FaultKeepsPC(t: ^testing.Test) {
+	let b = Program([0x13, 0xffffffff])
+	defer Dispose(b)
+	_ = Run(b, 8)
+	t.Equal(b.status, FAULT)
+	t.Equal(b.pc, BASE + 4)
+	t.Assert(b.reason.StartsWith("illegal instruction"))
+	let m = Program([0x00002083])
+	defer Dispose(m)
+	_ = Run(m, 1)
+	t.Equal(m.status, FAULT)
+	t.Equal(m.pc, BASE)
+	t.Assert(m.reason.StartsWith("unmapped read"))
+	let end = Program([0x13])
+	defer Dispose(end)
+	end.pc = BASE + RAM_BYTES - 2
+	t.Equal(Run(end, 8), 0)
+	t.Equal(end.status, FAULT)
+}
+
+@Test
+fun IdleInterruptReturn(t: ^testing.Test) {
+	let b = Program([0x10500073, 0x00100073, 0x30200073])
+	defer Dispose(b)
+	b.mtvec = BASE + 8
+	b.mie = 128
+	b.mstatus = 8
+	b.compare = 4321
+	t.Equal(Run(b, 12), 1)
+	t.Equal(b.status, SLEEP)
+	t.Assert(SkipIdle(b))
+	t.Equal(b.clock, 4321)
+	t.Equal(Run(b, 1), 1)
+	t.Equal(b.mcause, 0x80000007)
+	t.Equal(b.trapCount, 1)
+	t.Equal(b.mepc, BASE + 4)
+	t.Equal(b.pc, BASE + 4)
+	t.Assert(b.mstatus & 8 != 0)
+	b.compare = 9999
+	_ = Run(b, 1)
+	t.Equal(b.status, EXIT)
+}
+
+@Test
+fun SoftwareInterruptAndCsrs(t: ^testing.Test) {
+	// csrrwi x1,mscratch,5 / csrrsi x2,mscratch,2 / csrrci x3,mscratch,1
+	let b = Program([0x3402d0f3, 0x34016173, 0x3400f1f3, 0x10500073])
+	defer Dispose(b)
+	_ = Run(b, 5)
+	t.Equal(Register(b, 1), 0)
+	t.Equal(Register(b, 2), 5)
+	t.Equal(Register(b, 3), 7)
+	t.Equal(b.mscratch, 6)
+	t.Assert(!SkipIdle(b))
+	b.mtvec = BASE + 1
+	b.mie = 8
+	b.mstatus = 8
+	WriteDevice(b, MSIP, 1)
+	t.Assert(SkipIdle(b))
+	Interrupt(b)
+	t.Equal(b.mcause, 0x80000003)
+	t.Equal(b.pc, BASE + 12)
+	t.Equal(b.mepc, BASE + 16)
+	t.Equal(b.mstatus & 8, 0)
+}
+
+@Test
+fun DeviceRegisters(t: ^testing.Test) {
+	let b = New()
+	defer Dispose(b)
+	t.Equal(ReadDevice(b, UART + 5), 0x60)
+	Send(b, 0x7a)
+	t.Equal(ReadDevice(b, UART + 5), 0x61)
+	t.Equal(ReadDevice(b, UART), 122)
+	t.Equal(ReadDevice(b, UART + 5), 0x60)
+	WriteDevice(b, UART, 76)
+	WriteDevice(b, UART, 105)
+	WriteDevice(b, UART, 110)
+	t.Equal(Drain(b), "Lin")
+	t.Equal(Drain(b), "")
+	Buttons(b, 13)
+	t.Equal(ReadDevice(b, GPIO), 13)
+	WriteDevice(b, GPIO + 12, 17)
+	t.Equal(Leds(b), 17)
+	WriteDevice(b, TIMECMP + 4, MASK)
+	WriteDevice(b, TIMECMP, 20)
+	t.Assert(!TimerDue(b))
+	WriteDevice(b, TIMECMP + 4, 1)
+	AdvanceTicks(b, 0x100000014)
+	t.Assert(TimerDue(b))
+	t.Equal(ReadDevice(b, TIME), 20)
+	t.Equal(ReadDevice(b, TIME + 4), 1)
+	WriteDevice(b, FINISH, 0x5555)
+	t.Equal(b.status, EXIT)
+	t.Equal(b.code, 0)
+}

@@ -1,0 +1,11 @@
+@file:When(BuildTarget.OS != .Windows && BuildTarget.OS != .Linux && BuildTarget.OS != .MacOS)
+
+import rv32.src.machine
+
+fun Window(o: ^Options, b: ^machine.Board, raw: String) -> I64 {
+	_ = o
+	_ = b
+	_ = raw
+	Println("rv32: this target supports --headless and --ppm only")
+	8
+}

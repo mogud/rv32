@@ -1,0 +1,240 @@
+//! Windows 原生演示窗口。F5 重置，F9 暂停 CPU，F10 执行一条指令。
+@file:When(BuildTarget.OS == .Windows)
+@file:Unsafe
+
+import core.math
+import std.ffi
+import std.time
+import rv32.src.platform
+import rv32.src.machine
+
+const STYLE: U32 = 0x00cf0000
+
+fun CreateViewer(instance: I64, name: *U16, title: *U16) -> I64 {
+	var work: Array[I32, 4] = [0, 0, 1440, 900]
+	_ = systemParameters(48, 0, work.AsPtr(), 0)
+	let sw = (work[2] - work[0]) as I64
+	let sh = (work[3] - work[1]) as I64
+	let dpi = systemDpi()
+	var frame: Array[I32, 4] = Array.Zero()
+	_ = adjustRect(frame.AsPtr(), STYLE, 0, 0, dpi)
+	let dw = (frame[2] - frame[0]) as I64
+	let dh = (frame[3] - frame[1]) as I64
+	let maxW = (sw - dw - 42) as F64
+	let maxH = (sh - dh - 36) as F64
+	let scale = math.Min(dpi as F64 / 96.0, math.Min(maxW / 1024.0, maxH / 600.0))
+	let w = math.MaxI64(512, (1024.0 * scale) as I64) + dw
+	let h = math.MaxI64(300, (600.0 * scale) as I64) + dh
+	let x = work[0] as I64 + (sw - w) / 2
+	let y = work[1] as I64 + (sh - h) / 2
+	createWindow(0, name, title, STYLE, x as I32, y as I32, w as I32, h as I32, 0, 0, instance, 0)
+}
+
+fun Loop(hwnd: I64, s: ^Session) -> I64 {
+	var procs: Array[U32, 2] = Array.Zero()
+	if consoleProcesses(procs.AsPtr(), 2) == 1 {
+		_ = freeConsole()
+	}
+	_ = showWindow(hwnd, 5)
+	_ = invalidate(hwnd, 0, 0)
+	var msg: Array[I64, 8] = Array.Zero()
+	for true {
+		for peekMessage(msg.AsPtr(), 0, 0, 0, 1) != 0 {
+			if msg[1] & 0xffffffff == 0x12 { return msg[2] }
+			_ = translateMessage(msg.AsPtr())
+			_ = dispatchMessage(msg.AsPtr())
+		}
+		if isIconic(hwnd) != 0 || s.paused {
+			_ = waitMessages(0, 0, 250, 0x04ff, 4)
+			continue
+		}
+		if Pump(s) {
+			_ = invalidate(hwnd, 0, 0)
+		}
+		if s.board.status == machine.FAULT || s.board.status == machine.EXIT {
+			_ = destroyWindow(hwnd)
+			return if s.board.code == 0 { 0 } else { 7 }
+		}
+		if s.board.status == machine.SLEEP {
+			let ms = (s.wake - time.NowNanos() + 999999) / 1000000
+			let timeout = if s.wake == 0 { 250 } else { math.MinI64(250, math.MaxI64(1, ms)) }
+			_ = waitMessages(0, 0, timeout as U32, 0x04ff, 4)
+		}
+	}
+	0
+}
+
+fun Window(o: ^Options, b: ^machine.Board, raw: String) -> I64 {
+	_ = setAwareness(-4)
+	let instance = moduleHandle(0)
+	var name: Array[U16, 64] = Array.Zero()
+	var title: Array[U16, 128] = Array.Zero()
+	_ = platform.Wide("Lin.RV32.Display", name.AsPtr(), 64)
+	_ = platform.Wide(o.title, title.AsPtr(), 128)
+	let handler = ffi.CFunc.Of(WindowProc)
+	let wc = WindowClass{
+		proc: handler as I64
+		instance: instance
+		cursor: loadCursor(0, 32512)
+		name: name.AsPtr()
+	}
+	if registerClass(&wc) == 0 {
+		Println("RegisterClassW failed " + I64ToString(lastError() as I64))
+		return 2
+	}
+	let hwnd = CreateViewer(instance, name.AsPtr(), title.AsPtr())
+	if hwnd == 0 {
+		Println("CreateWindowExW failed " + I64ToString(lastError() as I64))
+		return 2
+	}
+	let caption: I32 = 0x00201811
+	let text: I32 = 0x00FBEFE6
+	_ = dwmSet(hwnd, 35, &caption, 4)
+	_ = dwmSet(hwnd, 36, &text, 4)
+	var rect: Array[I32, 4] = Array.Zero()
+	_ = clientRect(hwnd, rect.AsPtr())
+
+	let s = box Session{
+		board: b
+		data: raw
+		opt: o
+		width: rect[2] as I64
+		height: rect[3] as I64
+	}
+	active = .Some(s)
+	var status = 0
+	if o.smoke {
+		status = Smoke(hwnd, s)
+		_ = destroyWindow(hwnd)
+	} else {
+		status = Loop(hwnd, s)
+	}
+	active = .None
+	status
+}
+
+fun Paint(dc: I64, s: ^Session) -> Bool {
+	let b = s.board
+	let v = Fit(s)
+	if dc == 0 || s.width <= 0 || s.height <= 0 { return false }
+	if v.w == 0 || v.h == 0 {
+		_ = clearRect(dc, 0, 0, s.width as I32, s.height as I32, 0x42)
+		return false
+	}
+	if v.w < s.width {
+		_ = clearRect(dc, 0, 0, v.x as I32, s.height as I32, 0x42)
+		_ = clearRect(dc, (v.x + v.w) as I32, 0, (s.width - v.x - v.w) as I32, s.height as I32, 0x42)
+	}
+	if v.h < s.height {
+		_ = clearRect(dc, 0, 0, s.width as I32, v.y as I32, 0x42)
+		_ = clearRect(dc, 0, (v.y + v.h) as I32, s.width as I32, (s.height - v.y - v.h) as I32, 0x42)
+	}
+	let pixels = machine.Pixels(b)
+	if pixels as I64 == 0 { return false }
+	var bmp: Array[I32, 12] = Array.Zero()
+	bmp[0] = 40
+	bmp[1] = (machine.Stride(b) / 4) as I32
+	bmp[2] = -machine.Height(b) as I32
+	bmp[3] = 0x00200001
+	_ = stretchMode(dc, 4)
+	let lines = stretch(dc, v.x as I32, v.y as I32, v.w as I32, v.h as I32, 0, 0, machine.Width(b) as I32, machine.Height(b) as I32, pixels, bmp.AsPtr(), 0, 0xcc0020)
+	lines != 0 && lines != -1
+}
+
+fun Title(hwnd: I64, s: ^Session) {
+	var title: Array[U16, 128] = Array.Zero()
+	_ = platform.Wide(Caption(s), title.AsPtr(), 128)
+	_ = setTitle(hwnd, title.AsPtr())
+}
+
+fun WindowProc(hwnd: I64, msg: U32, wp: I64, lp: I64) -> I64 {
+	if msg == WM_GETMINMAXINFO {
+		let limits = lp as *I32
+		limits[6] = 384
+		limits[7] = 264
+		return 0
+	}
+	if msg == WM_ERASEBKGND { return 1 }
+	if msg == WM_DESTROY {
+		postQuit(0)
+		return 0
+	}
+	if let .Some(s) = active {
+		let b = s.board
+		if msg == WM_SIZE {
+			if wp != 1 {
+				s.width = lp & 65535
+				s.height = lp >> 16 & 65535
+				_ = invalidate(hwnd, 0, 0)
+			}
+			return 0
+		}
+		if msg == WM_DPICHANGED {
+			let rect = lp as *I32
+			_ = positionWindow(hwnd, 0, rect[0], rect[1], rect[2] - rect[0], rect[3] - rect[1], 0x14)
+			return 0
+		}
+		if msg == WM_PAINT {
+			var info: Array[I64, 10] = Array.Zero()
+			let dc = beginPaint(hwnd, info.AsPtr())
+			_ = Paint(dc, s)
+			_ = endPaint(hwnd, info.AsPtr())
+			return 0
+		}
+		if msg == WM_LBUTTONDOWN {
+			Click(s, (lp & 65535) as I16 as I64, (lp >> 16 & 65535) as I16 as I64)
+			return 0
+		}
+		if msg == WM_CHAR {
+			if wp > 0 && wp < 128 {
+				machine.Send(b, wp as U8)
+			}
+			return 0
+		}
+		if msg == WM_KEYDOWN {
+			if wp == 116 || wp == 120 || wp == 121 {
+				if lp & 0x40000000 == 0 || wp == 121 {
+					if wp == 116 {
+						Reset(s)
+					} else if wp == 120 {
+						s.paused = !s.paused
+					} else {
+						Step(s)
+					}
+					Title(hwnd, s)
+					_ = invalidate(hwnd, 0, 0)
+				}
+				return 0
+			}
+		}
+	}
+	defaultProc(hwnd, msg, wp, lp)
+}
+
+fun Smoke(hwnd: I64, s: ^Session) -> I64 {
+	let b = s.board
+	_ = sendMessage(hwnd, WM_KEYDOWN, 120, 0)
+	if !s.paused { return 8 }
+	_ = sendMessage(hwnd, WM_KEYDOWN, 121, 0)
+	if b.instructions != 1 { return 8 }
+	_ = sendMessage(hwnd, WM_KEYDOWN, 116, 0)
+	if s.paused || b.instructions != 0 { return 8 }
+	let status = Batch(s.opt, b)
+	if status != 0 { return status }
+	let dc = getDC(hwnd)
+	if dc == 0 { return 8 }
+	defer releaseDC(hwnd, dc)
+	if !Paint(dc, s) {
+		Println("rv32: no GDI frame")
+		return 8
+	}
+	let before = machine.Queued(b)
+	_ = sendMessage(hwnd, WM_LBUTTONDOWN, 0, s.width / 2 | s.height / 2 << 16)
+	_ = sendMessage(hwnd, WM_CHAR, 65, 0)
+	if before < 220 && machine.Queued(b) < before + 9 {
+		Println("rv32: input delivery failed")
+		return 8
+	}
+	Println("Win32: reset, pause, step, GDI, pointer and UART OK")
+	0
+}

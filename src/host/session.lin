@@ -1,0 +1,97 @@
+//! 原生窗口共用的交互层。字符和点击都经 UART 送入固件。
+import rv32.src.machine
+import std.time
+
+struct Session {
+	board: ^machine.Board
+	data: String
+	opt: ^Options
+	width: I64 = 1024
+	height: I64 = 600
+	paused: Bool = false
+	wake: I64 = 0
+	frames: I64 = 0
+	lastPaint: I64 = 0
+}
+
+struct Viewport {
+	x: I64 = 0
+	y: I64 = 0
+	w: I64 = 0
+	h: I64 = 0
+}
+
+fun Fit(s: ^Session) -> Viewport {
+	let w = machine.Width(s.board)
+	let h = machine.Height(s.board)
+	if w == 0 || h == 0 || s.width <= 0 || s.height <= 0 { return Viewport{} }
+	let limited = s.width * h > s.height * w
+	let dw = if limited { s.height * w / h } else { s.width }
+	let dh = if limited { s.height } else { s.width * h / w }
+	Viewport{
+		x: (s.width - dw) / 2
+		y: (s.height - dh) / 2
+		w: dw
+		h: dh
+	}
+}
+
+fun Click(s: ^Session, x: I64, y: I64) {
+	let v = Fit(s)
+	if x < v.x || y < v.y || x >= v.x + v.w || y >= v.y + v.h { return }
+	let px = (x - v.x) * machine.Width(s.board) / v.w
+	let py = (y - v.y) * machine.Height(s.board) / v.h
+	// SGR 鼠标按下格式，坐标单位为像素，从 1 开始。
+	let event = "\x1b[<0;" + I64ToString(px + 1) + ";" + I64ToString(py + 1) + "M"
+	if machine.Queued(s.board) + event.Len() <= 256 {
+		Input(s.board, event)
+	}
+}
+
+fun Reset(s: ^Session) {
+	if machine.Boot(s.board, s.data) {
+		Input(s.board, s.opt.keys)
+	}
+	s.paused = false
+	s.wake = 0
+	s.frames = 0
+	s.lastPaint = 0
+}
+
+fun Step(s: ^Session) {
+	s.paused = true
+	if s.board.status == machine.SLEEP {
+		_ = machine.SkipIdle(s.board)
+	}
+	_ = machine.Run(s.board, 1)
+	Flush(s.board)
+}
+
+// 把 WFI 的剩余定时器周期映射到墙钟。每批限制指令数，持续忙等的客机也不会阻塞消息泵。
+fun Pump(s: ^Session) -> Bool {
+	if s.paused { return false }
+	let b = s.board
+	let now = time.NowNanos()
+	if b.status == machine.SLEEP {
+		if now < s.wake || !machine.SkipIdle(b) { return false }
+	}
+	_ = machine.Run(b, 1400000)
+	Flush(b)
+	if b.status == machine.SLEEP {
+		let wait = b.compare - b.clock
+		s.wake = if wait > 0 && wait <= 864000000000 { time.NowNanos() + wait * 100 } else { 0 }
+	}
+	if b.frames != s.frames || b.frames > 0 && now - s.lastPaint >= 250000000 {
+		s.frames = b.frames
+		s.lastPaint = now
+		return true
+	}
+	false
+}
+
+fun Caption(s: ^Session) -> String {
+	if s.paused {
+		return s.opt.title + "  |  Paused  " + machine.Hex(s.board.pc) + "   " + machine.Hex(machine.Instruction(s.board))
+	}
+	s.opt.title
+}

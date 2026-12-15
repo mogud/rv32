@@ -1,0 +1,128 @@
+//! 执行器只解释指令并呈现客机显存。宿主不包含特定仪器的绘制代码。
+import std.time
+import rv32.src.machine
+import rv32.src.platform
+
+fun Save(b: ^machine.Board, path: String) -> Bool {
+	let w = machine.Width(b)
+	let h = machine.Height(b)
+	if w == 0 || h == 0 { return false }
+	let header = "P6\n" + I64ToString(w) + " " + I64ToString(h) + "\n255\n"
+	let bytes: List[U8] = []
+	for i in 0..header.Len() {
+		bytes.Push(header.ByteAt(i))
+	}
+	for y in 0..h {
+		for x in 0..w {
+			let pixel = machine.Pixel(b, x, y)
+			bytes.Push((pixel >> 16) as U8)
+			bytes.Push((pixel >> 8) as U8)
+			bytes.Push(pixel as U8)
+		}
+	}
+	platform.Write(path, bytes)
+}
+
+fun Input(b: ^machine.Board, keys: String) {
+	for i in 0..keys.Len() {
+		machine.Send(b, keys.ByteAt(i))
+	}
+}
+
+fun Flush(b: ^machine.Board) {
+	if b.serial.Len() > 0 {
+		Print(machine.Drain(b))
+	}
+}
+
+fun Report(b: ^machine.Board, start: I64) {
+	Println("pc=" + machine.Hex(b.pc) + " instructions=" + I64ToString(b.instructions) + " irq=" + I64ToString(b.trapCount) + " frames=" + I64ToString(b.frames) + " display=" + I64ToString(machine.Width(b)) + "x" + I64ToString(machine.Height(b)) + " elapsed=" + I64ToString(time.ElapsedNanos(start) / 1000000) + "ms")
+}
+
+fun Registers(b: ^machine.Board) {
+	Println("pc=" + machine.Hex(b.pc) + " instruction=" + machine.Hex(machine.Instruction(b)))
+	for row in 0..8 {
+		var line = StringBuilder.New()
+		for col in 0..4 {
+			let i = row * 4 + col
+			line.Append(if i < 10 { "x0" } else { "x" })
+			line.Append(I64ToString(i))
+			line.Append("=")
+			line.Append(machine.Hex(machine.Register(b, i)))
+			if col < 3 {
+				line.Append("  ")
+			}
+		}
+		Println(line.Build())
+	}
+}
+
+fun Batch(o: ^Options, b: ^machine.Board) -> I64 {
+	for b.instructions < o.limit {
+		if b.status == machine.SLEEP {
+			if b.frames >= o.frames || !machine.SkipIdle(b) { break }
+		}
+		if b.status != machine.RUN && b.status != machine.SLEEP { break }
+		let left = o.limit - b.instructions
+		_ = machine.Run(b, if left < 65536 { left } else { 65536 })
+		Flush(b)
+		if b.frames >= o.frames && b.status == machine.RUN && b.frames > 0 { break }
+	}
+	if b.status == machine.FAULT { return 3 }
+	if b.status == machine.RUN && b.instructions >= o.limit && b.frames < o.frames {
+		Println("rv32: instruction limit reached at " + machine.Hex(b.pc))
+		return 4
+	}
+	if (o.frames > 1 || o.screen != "") && b.frames < o.frames {
+		Println("rv32: no requested frame")
+		return 5
+	}
+	if o.screen != "" && !Save(b, o.screen) {
+		Println("rv32: cannot save frame")
+		return 6
+	}
+	if b.status == machine.EXIT && b.code != 0 {
+		Println("guest exit " + I64ToString(b.code))
+		return 7
+	}
+	0
+}
+
+pub fun Launch(image: String, title: String) -> I64 {
+	let o = Parse(title)
+	if o.error != "" {
+		Println("rv32: " + o.error)
+		Help()
+		return 2
+	}
+	if o.help || o.file == "" && image.Len() == 0 {
+		Help()
+		return 0
+	}
+	let raw = if o.file != "" { platform.Read(o.file) } else { image }
+	if raw.Len() == 0 {
+		Println("rv32: cannot read " + o.file)
+		return 2
+	}
+	let b = machine.New()
+	defer machine.Dispose(b)
+	if !machine.Boot(b, raw) {
+		Println("rv32: " + b.reason)
+		return 2
+	}
+	Input(b, o.keys)
+	let start = time.NowNanos()
+	let result = if o.headless { Batch(o, b) } else { Window(o, b, raw) }
+	Flush(b)
+	if o.stats {
+		Report(b, start)
+	}
+	if o.registers {
+		Registers(b)
+	}
+	if b.status == machine.FAULT {
+		Println("rv32: " + b.reason + " at " + machine.Hex(b.pc))
+		return 3
+	}
+	result
+}

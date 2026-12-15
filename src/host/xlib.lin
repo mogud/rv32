@@ -1,0 +1,86 @@
+//! 只在打开窗口时加载 X11，命令行执行与截图无需显示服务器。
+//! Linux 使用系统 Xlib，macOS 使用 XQuartz。两个平台共用 64 位 Xlib ABI。
+@file:When(BuildTarget.OS == .Linux || BuildTarget.OS == .MacOS)
+
+import std.ffi
+
+@Extern("dlopen", lib: "c")
+fun library(path: *ffi.CChar, flags: I32) -> I64
+
+@Extern("dlsym", lib: "c")
+fun symbol(h: I64, name: *ffi.CChar) -> I64
+
+@Extern("dlclose", lib: "c")
+fun closeLibrary(h: I64) -> I32
+
+struct Xlib {
+	handle: I64
+	xOpen: ffi.CFunc[(I64) -> I64]
+	xClose: ffi.CFunc[(I64) -> I32]
+	xScreen: ffi.CFunc[(I64) -> I32]
+	xRoot: ffi.CFunc[(I64, I32) -> I64]
+	xVisual: ffi.CFunc[(I64, I32) -> I64]
+	xDepth: ffi.CFunc[(I64, I32) -> I32]
+	xGC: ffi.CFunc[(I64, I32) -> I64]
+	xCreate: ffi.CFunc[(I64, I64, I32, I32, U32, U32, U32, I64, I64) -> I64]
+	xDestroy: ffi.CFunc[(I64, I64) -> I32]
+	xEvents: ffi.CFunc[(I64, I64, I64) -> I32]
+	xName: ffi.CFunc[(I64, I64, *U8) -> I32]
+	xMap: ffi.CFunc[(I64, I64) -> I32]
+	xClear: ffi.CFunc[(I64, I64) -> I32]
+	xAtom: ffi.CFunc[(I64, *ffi.CChar, I32) -> I64]
+	xProtocols: ffi.CFunc[(I64, I64, *I64, I32) -> I32]
+	xPending: ffi.CFunc[(I64) -> I32]
+	xNext: ffi.CFunc[(I64, *I64) -> I32]
+	xLookup: ffi.CFunc[(*I64, *U8, I32, *I64, I64) -> I32]
+	xImage: ffi.CFunc[(I64, I64, U32, I32, I32, *U8, U32, U32, I32, I32) -> I64]
+	xDrop: ffi.CFunc[(I64) -> I32]
+	xPut: ffi.CFunc[(I64, I64, I64, I64, I32, I32, I32, I32, U32, U32) -> I32]
+	xFlush: ffi.CFunc[(I64) -> I32]
+	xSync: ffi.CFunc[(I64, I32) -> I32]
+}
+
+@Unsafe
+fun Library() -> I64 {
+	if BuildTarget.OS == .MacOS {
+		return library(ffi.CStr("/opt/X11/lib/libX11.6.dylib"), 2)
+	}
+	library(ffi.CStr("libX11.so.6"), 2)
+}
+
+@Unsafe
+fun Load() -> ?^Xlib {
+	let h = Library()
+	if h == 0 { return .None }
+	let api = box Xlib{
+		handle: h
+		xOpen: symbol(h, ffi.CStr("XOpenDisplay")) as ffi.CFunc[(I64) -> I64]
+		xClose: symbol(h, ffi.CStr("XCloseDisplay")) as ffi.CFunc[(I64) -> I32]
+		xScreen: symbol(h, ffi.CStr("XDefaultScreen")) as ffi.CFunc[(I64) -> I32]
+		xRoot: symbol(h, ffi.CStr("XRootWindow")) as ffi.CFunc[(I64, I32) -> I64]
+		xVisual: symbol(h, ffi.CStr("XDefaultVisual")) as ffi.CFunc[(I64, I32) -> I64]
+		xDepth: symbol(h, ffi.CStr("XDefaultDepth")) as ffi.CFunc[(I64, I32) -> I32]
+		xGC: symbol(h, ffi.CStr("XDefaultGC")) as ffi.CFunc[(I64, I32) -> I64]
+		xCreate: symbol(h, ffi.CStr("XCreateSimpleWindow")) as ffi.CFunc[(I64, I64, I32, I32, U32, U32, U32, I64, I64) -> I64]
+		xDestroy: symbol(h, ffi.CStr("XDestroyWindow")) as ffi.CFunc[(I64, I64) -> I32]
+		xEvents: symbol(h, ffi.CStr("XSelectInput")) as ffi.CFunc[(I64, I64, I64) -> I32]
+		xName: symbol(h, ffi.CStr("XStoreName")) as ffi.CFunc[(I64, I64, *U8) -> I32]
+		xMap: symbol(h, ffi.CStr("XMapWindow")) as ffi.CFunc[(I64, I64) -> I32]
+		xClear: symbol(h, ffi.CStr("XClearWindow")) as ffi.CFunc[(I64, I64) -> I32]
+		xAtom: symbol(h, ffi.CStr("XInternAtom")) as ffi.CFunc[(I64, *ffi.CChar, I32) -> I64]
+		xProtocols: symbol(h, ffi.CStr("XSetWMProtocols")) as ffi.CFunc[(I64, I64, *I64, I32) -> I32]
+		xPending: symbol(h, ffi.CStr("XPending")) as ffi.CFunc[(I64) -> I32]
+		xNext: symbol(h, ffi.CStr("XNextEvent")) as ffi.CFunc[(I64, *I64) -> I32]
+		xLookup: symbol(h, ffi.CStr("XLookupString")) as ffi.CFunc[(*I64, *U8, I32, *I64, I64) -> I32]
+		xImage: symbol(h, ffi.CStr("XCreateImage")) as ffi.CFunc[(I64, I64, U32, I32, I32, *U8, U32, U32, I32, I32) -> I64]
+		xDrop: symbol(h, ffi.CStr("XDestroyImage")) as ffi.CFunc[(I64) -> I32]
+		xPut: symbol(h, ffi.CStr("XPutImage")) as ffi.CFunc[(I64, I64, I64, I64, I32, I32, I32, I32, U32, U32) -> I32]
+		xFlush: symbol(h, ffi.CStr("XFlush")) as ffi.CFunc[(I64) -> I32]
+		xSync: symbol(h, ffi.CStr("XSync")) as ffi.CFunc[(I64, I32) -> I32]
+	}
+	if api.xOpen as I64 == 0 || api.xClose as I64 == 0 || api.xScreen as I64 == 0 || api.xRoot as I64 == 0 || api.xVisual as I64 == 0 || api.xDepth as I64 == 0 || api.xGC as I64 == 0 || api.xCreate as I64 == 0 || api.xDestroy as I64 == 0 || api.xEvents as I64 == 0 || api.xName as I64 == 0 || api.xMap as I64 == 0 || api.xClear as I64 == 0 || api.xAtom as I64 == 0 || api.xProtocols as I64 == 0 || api.xPending as I64 == 0 || api.xNext as I64 == 0 || api.xLookup as I64 == 0 || api.xImage as I64 == 0 || api.xDrop as I64 == 0 || api.xPut as I64 == 0 || api.xFlush as I64 == 0 || api.xSync as I64 == 0 {
+		_ = closeLibrary(h)
+		return .None
+	}
+	.Some(api)
+}

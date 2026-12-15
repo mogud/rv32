@@ -1,0 +1,207 @@
+//! 单核 RV32 小型开发板。每台实例独占一片连续物理内存和一组寄存器。
+@file:Unsafe
+
+import std.ffi
+import core.mem
+
+pub const BASE: I64 = 0x80000000
+pub const RAM_BYTES: I64 = 8 * 1024 * 1024
+pub const RUN: I64 = 0
+pub const SLEEP: I64 = 1
+pub const EXIT: I64 = 2
+pub const FAULT: I64 = 3
+pub const TIMER_HZ: I64 = 10000000
+const MASK: I64 = 0xffffffff
+const SERIAL_LIMIT: I64 = 65536
+
+pub struct Board {
+	ram: *U8
+	reg: *I64
+	pub pc: I64 = 0
+	pub status: I64 = EXIT
+	pub reason: String = ""
+	pub instructions: I64 = 0
+	pub code: I64 = 0
+	pub trapCount: I64 = 0
+	internal video: I64 = 0
+	internal width: I64 = 0
+	internal height: I64 = 0
+	internal pitch: I64 = 0
+	pub frames: I64 = 0
+	pub serial: List[U8]
+	rx: List[U8]
+	head: I64 = 0
+	selector: I64 = 0
+	cursor: I64 = 0
+	dmaHigh: I64 = 0
+	buttons: I64 = 0
+	leds: I64 = 0
+	pub clock: I64 = 0
+	pub compare: I64 = 0x7fffffffffffffff
+	software: I64 = 0
+	mstatus: I64 = 0
+	mie: I64 = 0
+	mtvec: I64 = 0
+	mepc: I64 = 0
+	mcause: I64 = 0
+	mscratch: I64 = 0
+	mtval: I64 = 0
+}
+
+pub fun New() -> ^Board {
+	let storage = ffi.AllocBytes(RAM_BYTES + 32 * 8)
+	let serial: List[U8] = []
+	let input: List[U8] = []
+	let b = box Board{
+		ram: storage as *U8
+		reg: 0 as *I64
+		serial: serial
+		rx: input
+	}
+	if storage as I64 == 0 {
+		Fail(b, "cannot allocate guest memory")
+		return b
+	}
+	b.reg = (b.ram + RAM_BYTES) as *I64
+	Clear(b)
+	b
+}
+
+pub fun Dispose(b: ^Board) {
+	if b.ram as I64 != 0 {
+		ffi.Free(b.ram as *ffi.CVoid)
+	}
+	b.ram = 0 as *U8
+	b.reg = 0 as *I64
+	b.video = 0
+	b.status = EXIT
+}
+
+fun Clear(b: ^Board) {
+	mem.Zero(b.ram, RAM_BYTES + 32 * 8)
+	b.pc = 0
+	b.reason = ""
+	b.code = 0
+	b.status = EXIT
+	b.serial.Clear()
+	b.rx.Clear()
+	b.head = 0
+	b.selector = 0
+	b.cursor = 0
+	b.dmaHigh = 0
+	b.video = 0
+	b.width = 0
+	b.height = 0
+	b.pitch = 0
+	b.frames = 0
+	b.clock = 0
+	b.compare = 0x7fffffffffffffff
+	b.buttons = 0
+	b.leds = 0
+	b.instructions = 0
+	b.trapCount = 0
+	b.software = 0
+	b.mstatus = 0
+	b.mie = 0
+	b.mtvec = 0
+	b.mepc = 0
+	b.mcause = 0
+	b.mtval = 0
+	b.mscratch = 0
+}
+
+fun Fail(b: ^Board, message: String) {
+	b.status = FAULT
+	b.reason = message
+}
+
+pub fun Hex(value: I64) -> String {
+	let digits = "0123456789ABCDEF"
+	var s = StringBuilder.New()
+	s.Append("0x")
+	for i in 0..8 {
+		s.AppendByte(digits.ByteAt(value >> (7 - i) * 4 & 15))
+	}
+	s.Build()
+}
+
+pub fun Register(b: ^Board, index: I64) -> I64 {
+	if index < 0 || index >= 32 || b.reg as I64 == 0 { return 0 }
+	b.reg[index]
+}
+
+pub fun InRange(addr: I64, count: I64) -> Bool {
+	addr >= BASE && count >= 0 && addr <= BASE + RAM_BYTES && count <= BASE + RAM_BYTES - addr
+}
+
+pub fun Pixel(b: ^Board, x: I64, y: I64) -> I64 {
+	if b.video == 0 || x < 0 || y < 0 || x >= b.width || y >= b.height { return 0 }
+	let pos = b.video - BASE + b.pitch * y + x * 4
+	if pos < 0 || pos > RAM_BYTES - 4 { return 0 }
+	*((b.ram + pos) as *U32) as I64 & 0xffffff
+}
+
+pub unsafe fun Pixels(b: ^Board) -> *U8 {
+	if b.video == 0 || !InRange(b.video, b.height * b.pitch) { return 0 as *U8 }
+	b.ram + (b.video - BASE)
+}
+
+pub fun Queued(b: ^Board) -> I64 {
+	b.rx.Len() - b.head
+}
+
+pub fun Instruction(b: ^Board) -> I64 {
+	if b.ram as I64 == 0 || !InRange(b.pc, 4) || b.pc & 3 != 0 { return 0 }
+	(b.ram as *U32)[b.pc - BASE >> 2] as I64
+}
+
+pub fun Send(b: ^Board, key: U8) {
+	if b.rx.Len() - b.head >= 256 { return }
+	if b.head == b.rx.Len() {
+		b.head = 0
+		b.rx.Clear()
+	} else if b.head > 255 {
+		let n = b.rx.Len() - b.head
+		for i in 0..n {
+			b.rx[i] = b.rx[i + b.head]
+		}
+		for b.rx.Len() > n {
+			_ = b.rx.Pop()
+		}
+		b.head = 0
+	}
+	b.rx.Push(key)
+}
+
+pub fun Buttons(b: ^Board, mask: I64) {
+	b.buttons = mask & MASK
+}
+
+pub fun Leds(b: ^Board) -> I64 {
+	b.leds
+}
+
+pub fun Drain(b: ^Board) -> String {
+	var s = StringBuilder.New()
+	for byte in b.serial {
+		s.AppendByte(byte)
+	}
+	b.serial.Clear()
+	s.Build()
+}
+
+pub fun Width(b: ^Board) -> I64 {
+	b.width
+}
+
+pub fun Height(b: ^Board) -> I64 {
+	b.height
+}
+
+pub fun Stride(b: ^Board) -> I64 {
+	b.pitch
+}
+
+pub fun FrameAddress(b: ^Board) -> I64 {
+	b.video
+}

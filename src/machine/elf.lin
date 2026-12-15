@@ -1,0 +1,75 @@
+//! ELF32 little-endian，按物理装载地址搬入各 PT_LOAD，固件启动代码负责初始化 .data。
+@file:Unsafe
+
+import core.mem
+
+fun Word(image: String, off: I64) -> I64 {
+	image.ByteAt(off) as I64 | image.ByteAt(off + 1) as I64 << 8
+}
+
+fun DWord(image: String, off: I64) -> I64 {
+	Word(image, off) | Word(image, off + 2) << 16
+}
+
+fun Invalid(b: ^Board, why: String) -> Bool {
+	Fail(b, why)
+	false
+}
+
+pub fun Boot(b: ^Board, image: String) -> Bool {
+	if b.ram as I64 == 0 { return Invalid(b, "no guest memory") }
+	let n = image.Len()
+	if n < 52 || DWord(image, 0) != 0x464c457f {
+		return Invalid(b, "expected ELF header")
+	}
+	if Word(image, 4) != 0x101 || image.ByteAt(6) != 1 || Word(image, 16) != 2 || Word(image, 18) != 243 || DWord(image, 20) != 1 {
+		return Invalid(b, "expected little-endian RV32 ET_EXEC")
+	}
+	if DWord(image, 36) & 1 != 0 {
+		return Invalid(b, "compressed instructions are not supported")
+	}
+	let entry = DWord(image, 24)
+	let phoff = DWord(image, 28)
+	let size = Word(image, 42)
+	let count = Word(image, 44)
+	if entry & 3 != 0 || !InRange(entry, 4) { return Invalid(b, "bad ELF entry") }
+	if size < 32 || count == 0 || phoff < 52 || phoff + size * count > n {
+		return Invalid(b, "bad program header table")
+	}
+	var executable = false
+	for i in 0..count {
+		let p = phoff + i * size
+		if DWord(image, p) != 1 { continue }
+		let start = DWord(image, p + 4)
+		let address = DWord(image, p + 12)
+		let bytes = DWord(image, p + 16)
+		let total = DWord(image, p + 20)
+		let flags = DWord(image, p + 24)
+		if bytes > total || start + bytes > n {
+			return Invalid(b, "bad segment extent")
+		}
+		if !InRange(address, total) || !InRange(DWord(image, p + 8), total) {
+			return Invalid(b, "segment outside board RAM")
+		}
+		if flags & 1 != 0 && entry >= address && entry + 4 <= address + bytes {
+			executable = true
+		}
+	}
+	if !executable { return Invalid(b, "entry is not in executable data") }
+	Clear(b)
+	for i in 0..count {
+		let p = phoff + i * size
+		if DWord(image, p) != 1 { continue }
+		let start = DWord(image, p + 4)
+		let offset = DWord(image, p + 12) - BASE
+		let bytes = DWord(image, p + 16)
+		if bytes > 0 {
+			pin (image) {
+				mem.Copy(b.ram + offset, image.AsPtr() + start, bytes)
+			}
+		}
+	}
+	b.pc = entry
+	b.status = RUN
+	true
+}

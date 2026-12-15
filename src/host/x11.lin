@@ -1,0 +1,158 @@
+//! X11 原生窗口。XImage 在上传期间借用虚拟机显存，缩放时另分配临时缓冲区。
+@file:When(BuildTarget.OS == .Linux || BuildTarget.OS == .MacOS)
+@file:Unsafe
+
+import std.ffi
+import std.time
+import rv32.src.machine
+
+fun Upload(api: ^Xlib, d: I64, w: I64, s: ^Session) -> Bool {
+	let v = Fit(s)
+	let b = s.board
+	let src = machine.Pixels(b)
+	if v.w <= 0 || v.h <= 0 || v.w > 8192 || v.h > 8192 || src as I64 == 0 {
+		return false
+	}
+	let screen = api.xScreen.Call(d)
+	let depth = api.xDepth.Call(d, screen)
+	if depth != 24 && depth != 32 { return false }
+	let width = machine.Width(b)
+	let height = machine.Height(b)
+	var pitch = machine.Stride(b)
+	var pixels = src
+	var storage = 0 as *ffi.CVoid
+	if width != v.w || height != v.h {
+		storage = ffi.AllocBytes(v.w * v.h * 4)
+		if storage as I64 == 0 { return false }
+		pixels = storage as *U8
+		let dst = pixels as *U32
+		for y in 0..v.h {
+			let row = (src + y * height / v.h * pitch) as *U32
+			for x in 0..v.w {
+				dst[y * v.w + x] = row[x * width / v.w]
+			}
+		}
+		pitch = v.w * 4
+	}
+	defer {
+		if storage as I64 != 0 {
+			ffi.Free(storage)
+		}
+	}
+	let image = api.xImage.Call(d, api.xVisual.Call(d, screen), depth as U32, 2, 0, pixels, v.w as U32, v.h as U32, 32, pitch as I32)
+	if image == 0 { return false }
+	defer {
+		// XDestroyImage 默认释放 data。显存和缩放缓冲区都由 Lin 管理。
+		(image as *I64)[2] = 0
+		_ = api.xDrop.Call(image)
+	}
+	let fields = image as *I32
+	if fields[12] != 32 || fields[6] != 0 { return false }
+	_ = api.xPut.Call(d, w, api.xGC.Call(d, screen), image, 0, 0, v.x as I32, v.y as I32, v.w as U32, v.h as U32)
+	_ = api.xFlush.Call(d)
+	true
+}
+
+fun XTitle(api: ^Xlib, d: I64, w: I64, s: ^Session) {
+	let name = ffi.ToCString(Caption(s))
+	if name as I64 != 0 {
+		_ = api.xName.Call(d, w, name)
+		ffi.Free(name as *ffi.CVoid)
+	}
+}
+
+fun XKey(api: ^Xlib, d: I64, w: I64, s: ^Session, ev: *I64) {
+	var symbol: I64 = 0
+	var buf: Array[U8, 16] = Array.Zero()
+	let n = api.xLookup.Call(ev, buf.AsPtr(), 16, &symbol, 0)
+	if symbol == 0xffc2 {
+		Reset(s)
+		_ = api.xClear.Call(d, w)
+	} else if symbol == 0xffc6 {
+		s.paused = !s.paused
+	} else if symbol == 0xffc7 {
+		Step(s)
+	} else {
+		for i in 0..n as I64 {
+			machine.Send(s.board, buf[i])
+		}
+		return
+	}
+	XTitle(api, d, w, s)
+}
+
+fun Window(o: ^Options, b: ^machine.Board, raw: String) -> I64 {
+	let api = match Load() {
+		.Some(lib) => lib
+		.None => {
+			Println("rv32: install libX11 or XQuartz, or use --headless")
+			return 8
+		}
+	}
+	defer closeLibrary(api.handle)
+	let d = api.xOpen.Call(0)
+	if d == 0 {
+		Println("rv32: no X11 display, try --headless or --ppm")
+		return 8
+	}
+	defer api.xClose.Call(d)
+	let s = box Session{ board: b; opt: o; data: raw }
+	let w = api.xCreate.Call(d, api.xRoot.Call(d, api.xScreen.Call(d)), 0, 0, s.width as U32, s.height as U32, 0, 0, 0)
+	if w == 0 { return 8 }
+	defer api.xDestroy.Call(d, w)
+	let close = api.xAtom.Call(d, ffi.CStr("WM_DELETE_WINDOW"), 0)
+	_ = api.xProtocols.Call(d, w, &close, 1)
+	_ = api.xEvents.Call(d, w, 0x28005)
+	XTitle(api, d, w, s)
+	if o.smoke {
+		let status = Batch(o, b)
+		if status != 0 { return status }
+		if !Upload(api, d, w, s) {
+			Println("rv32: XImage failed")
+			return 8
+		}
+		_ = api.xSync.Call(d, 0)
+		Println("X11: XRGB8888 upload OK")
+		return 0
+	}
+	_ = api.xMap.Call(d, w)
+	var event: Array[I64, 24] = Array.Zero()
+	for true {
+		var dirty = false
+		for api.xPending.Call(d) > 0 {
+			let ev = event.AsPtr()
+			_ = api.xNext.Call(d, ev)
+			let msg = ev as *I32
+			if msg[0] == 33 && ev[7] == close { return 0 }
+			if msg[0] == 12 {
+				dirty = true
+			}
+			if msg[0] == 22 {
+				s.width = msg[14] as I64
+				s.height = msg[15] as I64
+				_ = api.xClear.Call(d, w)
+				dirty = true
+			}
+			if msg[0] == 2 {
+				XKey(api, d, w, s, ev)
+				dirty = true
+			}
+			if msg[0] == 4 && msg[21] == 1 {
+				Click(s, msg[16] as I64, msg[17] as I64)
+			}
+		}
+		if Pump(s) || dirty {
+			if b.frames > 0 && !Upload(api, d, w, s) {
+				Println("rv32: unsupported display format")
+				return 8
+			}
+		}
+		if b.status == machine.FAULT || b.status == machine.EXIT {
+			return if b.code == 0 { 0 } else { 7 }
+		}
+		if s.paused || b.status == machine.SLEEP {
+			time.SleepMillis(3)
+		}
+	}
+	0
+}

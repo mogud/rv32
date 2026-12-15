@@ -1,0 +1,83 @@
+//! virt 上的 fw_cfg MMIO 子集。只公开一块 ramfb，固件从文件目录查找选择器。
+@file:Unsafe
+
+const FW_PORT: I64 = 0x10100000
+const FB_ID: I64 = 0x20
+const FB_KEY: String = "etc/ramfb"
+
+fun Directory(i: I64) -> I64 {
+	// 大端文件数，后跟一个 64 字节条目：长度、选择器、保留值、名称。
+	if i == 3 { return 1 }
+	if i == 7 { return 28 }
+	if i == 9 { return FB_ID }
+	if i >= 12 && i < 12 + FB_KEY.Len() { return FB_KEY.ByteAt(i - 12) as I64 }
+	0
+}
+
+fun ReadPort(b: ^Board) -> I64 {
+	let index = b.cursor
+	b.cursor += 1
+	if b.selector == 0x19 { return Directory(index) }
+	if b.selector == 0 && index < 4 { return "QEMU".ByteAt(index) as I64 }
+	if b.selector == 1 && index == 0 { return 3 }
+	0
+}
+
+fun Swap(value: I64) -> I64 {
+	(value & 255) << 24 | (value >> 8 & 255) << 16 | (value >> 16 & 255) << 8 | value >> 24 & 255
+}
+
+fun Big32(b: ^Board, off: I64) -> I64 {
+	let word = b.ram + off
+	word[0] as I64 << 24 | word[1] as I64 << 16 | word[2] as I64 << 8 | word[3] as I64
+}
+
+fun Configure(b: ^Board, p: I64) -> Bool {
+	if Big32(b, p) != 0 || Big32(b, p + 8) != 0x34325258 || Big32(b, p + 12) != 0 {
+		return false
+	}
+	let fb = Big32(b, p + 4)
+	let w = Big32(b, p + 16)
+	let h = Big32(b, p + 20)
+	let pitch = Big32(b, p + 24)
+	if w < 1 || h < 1 || w > 4096 || h > 4096 || pitch < w * 4 || pitch & 3 != 0 || fb & 3 != 0 || !InRange(fb, pitch * h) {
+		return false
+	}
+	b.video = fb
+	b.width = w
+	b.height = h
+	b.pitch = pitch
+	b.frames += 1
+	true
+}
+
+fun Transfer(b: ^Board, low: I64) {
+	let addr = Swap(low)
+	if b.dmaHigh != 0 || addr & 3 != 0 || !InRange(addr, 16) {
+		Fail(b, "bad fw_cfg descriptor")
+		return
+	}
+	let off = addr - BASE
+	let control = Big32(b, off)
+	let len = Big32(b, off + 4)
+	let data = Big32(b, off + 12)
+	if control & 8 != 0 {
+		b.selector = control >> 16
+		b.cursor = 0
+	}
+	var ok = false
+	if Big32(b, off + 8) == 0 && InRange(data, len) {
+		if control & 0xfff7 == 16 && b.selector == FB_ID && len == 28 {
+			ok = Configure(b, data - BASE)
+		} else if control & 0xfff7 == 2 {
+			for i in 0..len {
+				b.ram[data - BASE + i] = ReadPort(b) as U8
+			}
+			ok = true
+		}
+	}
+	for i in 0..3 {
+		b.ram[off + i] = 0
+	}
+	b.ram[off + 3] = if ok { 0 } else { 1 } as U8
+}

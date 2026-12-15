@@ -1,0 +1,236 @@
+//! RV32I + M 解释器。寄存器始终以零扩展的低 32 位保存，符号只在运算时解释。
+@file:Unsafe
+
+fun MulDiv(op: I64, a: I64, d: I64) -> I64 {
+	let sa = a as I32 as I64
+	let sd = d as I32 as I64
+	if op == 0 { return a * d & MASK }
+	if op == 1 { return sa * sd >> 32 & MASK }
+	if op == 2 { return sa * d >> 32 & MASK }
+	if op == 3 { return a * d >> 32 & MASK }
+	if d == 0 { return if op >= 6 { a } else { MASK } }
+	if op == 4 { return sa / sd & MASK }
+	if op == 5 { return a / d }
+	if op == 6 { return sa % sd & MASK }
+	a % d
+}
+
+fun Illegal(b: ^Board, ins: I64) {
+	Fail(b, "illegal instruction " + Hex(ins))
+}
+
+// 核心循环不分配对象。每个时间片重新判断一次定时器和软件中断。
+fun Block(b: ^Board, budget: I64) -> I64 {
+	let r = b.reg
+	let ram = b.ram
+	let words = ram as *U32
+	var pc = b.pc
+	var steps = 0
+	for steps < budget {
+		let pos = pc - BASE
+		if pos < 0 || pos > RAM_BYTES - 4 || pos & 3 != 0 {
+			Fail(b, "invalid instruction address")
+			break
+		}
+		let ins = words[pos >> 2] as I64
+		let tag = ins & 0x707f
+		let rd = ins >> 7 & 31
+		let a = r[ins >> 15 & 31]
+		steps += 1
+		// 编译后的栈帧访问和地址计算最常见。先解码 ADDI / LW / SW，按需取第二个源寄存器。
+		if tag == 0x13 {
+			r[rd] = a + (ins as I32 as I64 >> 20) & MASK
+			r[0] = 0
+			pc += 4
+			continue
+		}
+		if tag == 0x2003 {
+			let addr = a + (ins as I32 as I64 >> 20) & MASK
+			let index = addr - BASE
+			if index >= 0 && index <= RAM_BYTES - 4 {
+				r[rd] = *((ram + index) as *U32) as I64
+			} else {
+				r[rd] = ReadDevice(b, addr) & MASK
+				if b.status != RUN {
+					r[0] = 0
+					break
+				}
+			}
+			r[0] = 0
+			pc += 4
+			continue
+		}
+		let d = r[ins >> 20 & 31]
+		if tag == 0x2023 {
+			let imm = ins as I32 as I64 >> 25 << 5 | rd
+			let addr = a + imm & MASK
+			let index = addr - BASE
+			if index >= 0 && index <= RAM_BYTES - 4 {
+				((ram + index) as *U32)[0] = d as U32
+			} else {
+				WriteDevice(b, addr, d)
+				if b.status != RUN { break }
+			}
+			pc += 4
+			continue
+		}
+		let op = ins & 127
+		let fun3 = ins >> 12 & 7
+		var next = pc + 4
+		if op == 0x13 {
+			let imm = ins as I32 as I64 >> 20
+			if fun3 == 1 && ins >> 25 == 0 {
+				r[rd] = a << (imm & 31) & MASK
+			} else if fun3 == 2 {
+				r[rd] = (a as I32 as I64 < imm) as I64
+			} else if fun3 == 3 {
+				r[rd] = (a < imm & MASK) as I64
+			} else if fun3 == 4 {
+				r[rd] = (a ^ imm) & MASK
+			} else if fun3 == 5 && ins >> 25 == 0 {
+				r[rd] = a >> (imm & 31)
+			} else if fun3 == 5 && ins >> 25 == 32 {
+				r[rd] = a as I32 as I64 >> (imm & 31) & MASK
+			} else if fun3 == 6 {
+				r[rd] = (a | imm) & MASK
+			} else if fun3 == 7 {
+				r[rd] = a & imm
+			} else {
+				Illegal(b, ins)
+			}
+		} else if op == 0x33 {
+			let mode = ins >> 25
+			if mode == 1 {
+				r[rd] = MulDiv(fun3, a, d)
+			} else if mode == 32 && fun3 == 0 {
+				r[rd] = a - d & MASK
+			} else if mode == 32 && fun3 == 5 {
+				r[rd] = a as I32 as I64 >> (d & 31) & MASK
+			} else if mode != 0 {
+				Illegal(b, ins)
+			} else if fun3 == 0 {
+				r[rd] = a + d & MASK
+			} else if fun3 == 1 {
+				r[rd] = a << (d & 31) & MASK
+			} else if fun3 == 2 {
+				r[rd] = (a as I32 < d as I32) as I64
+			} else if fun3 == 3 {
+				r[rd] = (a < d) as I64
+			} else if fun3 == 4 {
+				r[rd] = a ^ d
+			} else if fun3 == 5 {
+				r[rd] = a >> (d & 31)
+			} else if fun3 == 6 {
+				r[rd] = a | d
+			} else {
+				r[rd] = a & d
+			}
+		} else if op == 0x03 {
+			let addr = a + (ins as I32 as I64 >> 20) & MASK
+			let index = addr - BASE
+			let width = 1 << (fun3 & 3)
+			if fun3 == 3 || fun3 >= 6 {
+				Illegal(b, ins)
+			} else if index >= 0 && index <= RAM_BYTES - width {
+				let p = ram + index
+				if fun3 == 0 {
+					r[rd] = *(p as *I8) as I64 & MASK
+				} else if fun3 == 1 {
+					r[rd] = *(p as *I16) as I64 & MASK
+				} else if fun3 == 4 {
+					r[rd] = p[0] as I64
+				} else {
+					r[rd] = *(p as *U16) as I64
+				}
+			} else {
+				let value = ReadDevice(b, addr)
+				if fun3 == 0 {
+					r[rd] = value as I8 as I64 & MASK
+				} else if fun3 == 1 {
+					r[rd] = value as I16 as I64 & MASK
+				} else if fun3 == 4 {
+					r[rd] = value & 255
+				} else {
+					r[rd] = value & 65535
+				}
+			}
+		} else if op == 0x23 {
+			let imm = ins as I32 as I64 >> 25 << 5 | rd
+			let addr = a + imm & MASK
+			let index = addr - BASE
+			if fun3 > 2 {
+				Illegal(b, ins)
+			} else if index >= 0 && index <= RAM_BYTES - (1 << fun3) {
+				let p = ram + index
+				if fun3 == 0 {
+					p[0] = d as U8
+				} else {
+					(p as *U16)[0] = d as U16
+				}
+			} else {
+				WriteDevice(b, addr, if fun3 == 0 { d & 255 } else { d & 65535 })
+			}
+		} else if op == 0x63 {
+			var take = false
+			if fun3 == 0 {
+				take = a == d
+			} else if fun3 == 1 {
+				take = a != d
+			} else if fun3 == 4 {
+				take = a as I32 < d as I32
+			} else if fun3 == 5 {
+				take = a as I32 >= d as I32
+			} else if fun3 == 6 {
+				take = a < d
+			} else if fun3 == 7 {
+				take = a >= d
+			} else {
+				Illegal(b, ins)
+			}
+			if take {
+				let imm = ins as I32 as I64 >> 31 << 12 | (ins >> 7 & 1) << 11 | (ins >> 25 & 63) << 5 | ins >> 7 & 30
+				next = pc + imm & MASK
+			}
+		} else if op == 0x37 {
+			r[rd] = ins & 0xfffff000
+		} else if op == 0x17 {
+			r[rd] = pc + (ins & 0xfffff000) & MASK
+		} else if op == 0x6f {
+			let imm = ins as I32 as I64 >> 31 << 20 | ins & 0xff000 | (ins >> 20 & 1) << 11 | ins >> 20 & 0x7fe
+			r[rd] = next
+			next = pc + imm & MASK
+		} else if op == 0x67 && fun3 == 0 {
+			r[rd] = next
+			next = a + (ins as I32 as I64 >> 20) & 0xfffffffe
+		} else if op == 0x73 {
+			b.instructions += steps
+			next = System(b, ins, pc)
+			r[0] = 0
+			b.pc = if b.status == FAULT { pc } else { next }
+			return steps
+		} else if op != 0x0f || fun3 > 1 {
+			Illegal(b, ins)
+		}
+		r[0] = 0
+		if b.status != RUN { break }
+		pc = next
+	}
+	b.pc = pc
+	b.instructions += steps
+	steps
+}
+
+pub fun Run(b: ^Board, budget: I64) -> I64 {
+	var done = 0
+	for done < budget && (b.status == RUN || b.status == SLEEP) {
+		Interrupt(b)
+		if b.status != RUN { break }
+		let left = budget - done
+		let old = b.instructions
+		let count = Block(b, if left < 1024 { left } else { 1024 })
+		done += count
+		b.clock += (b.instructions >> 6) - (old >> 6)
+		if count == 0 { break }
+	}
+	done
+}

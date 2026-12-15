@@ -1,0 +1,141 @@
+//! 单 hart 的 M 态 CSR、软件中断、定时器中断和 WFI。时间由 Run 与宿主共同推进。
+
+fun TimerDue(b: ^Board) -> Bool {
+	// RV32 逐半写入 mtimecmp 时通常先将高位置为全 1。
+	b.compare >= 0 && b.clock >= b.compare
+}
+
+fun Pending(b: ^Board) -> I64 {
+	let sw = if b.software != 0 { 8 } else { 0 }
+	if TimerDue(b) {
+		sw | 128
+	} else {
+		sw
+	}
+}
+
+pub fun AdvanceTicks(b: ^Board, delta: I64) {
+	if delta > 0 {
+		b.clock += delta
+	}
+}
+
+pub fun SkipIdle(b: ^Board) -> Bool {
+	if b.status != SLEEP { return false }
+	if Pending(b) & b.mie != 0 { return true }
+	if b.mie & 128 == 0 || b.compare < 0 || b.compare == 0x7fffffffffffffff {
+		return false
+	}
+	b.clock = b.compare
+	true
+}
+
+fun Interrupt(b: ^Board) {
+	let irq = b.mie & Pending(b)
+	if irq == 0 { return }
+	if b.status == SLEEP {
+		b.status = RUN
+	}
+	if b.mstatus & 8 == 0 { return }
+	let id = if irq & 8 != 0 { 3 } else { 7 }
+	b.mepc = b.pc
+	b.mcause = 0x80000000 | id
+	b.mtval = 0
+	b.mstatus = b.mstatus & ~0x1888 | (b.mstatus & 8) << 4 | 0x1800
+	b.pc = b.mtvec & 0xfffffffc
+	if b.mtvec & 3 == 1 {
+		b.pc += id * 4
+	}
+	b.trapCount += 1
+}
+
+fun CsrRead(b: ^Board, id: I64) -> I64 {
+	if id == 0x300 { return b.mstatus }
+	if id == 0x301 { return 0x40001100 }
+	if id == 0x304 { return b.mie }
+	if id == 0x305 { return b.mtvec }
+	if id == 0x340 { return b.mscratch }
+	if id == 0x341 { return b.mepc }
+	if id == 0x342 { return b.mcause }
+	if id == 0x343 { return b.mtval }
+	if id == 0x344 { return Pending(b) }
+	if id == 0xf14 || id == 0xf11 || id == 0xf12 || id == 0xf13 { return 0 }
+	if id == 0xc00 || id == 0xc02 || id == 0xb00 || id == 0xb02 {
+		return b.instructions & MASK
+	}
+	if id == 0xc80 || id == 0xc82 || id == 0xb80 || id == 0xb82 {
+		return b.instructions >> 32
+	}
+	if id == 0xc01 { return b.clock & MASK }
+	if id == 0xc81 { return b.clock >> 32 }
+	Fail(b, "unknown CSR " + Hex(id))
+	0
+}
+
+fun CsrWrite(b: ^Board, id: I64, v: I64) {
+	if id == 0x300 {
+		b.mstatus = v
+		return
+	}
+	if id == 0x304 {
+		b.mie = v & 0x88
+		return
+	}
+	if id == 0x305 {
+		b.mtvec = v
+		return
+	}
+	if id == 0x340 {
+		b.mscratch = v
+		return
+	}
+	if id == 0x341 {
+		b.mepc = v & 0xfffffffc
+		return
+	}
+	if id == 0x342 {
+		b.mcause = v
+		return
+	}
+	if id == 0x343 {
+		b.mtval = v
+		return
+	}
+	Fail(b, "unsupported CSR write " + Hex(id))
+}
+
+@Unsafe
+fun System(b: ^Board, ins: I64, pc: I64) -> I64 {
+	if ins == 0x10500073 {
+		if Pending(b) & b.mie == 0 {
+			b.status = SLEEP
+		}
+		return pc + 4
+	}
+	if ins == 0x30200073 {
+		b.mstatus = b.mstatus & ~0x1888 | b.mstatus >> 4 & 8 | 128
+		return b.mepc
+	}
+	if ins == 0x00100073 {
+		b.code = b.reg[10]
+		b.status = EXIT
+		return pc
+	}
+	let op = ins >> 12 & 7
+	if op == 0 || op == 4 {
+		Fail(b, "unsupported SYSTEM " + Hex(ins))
+		return pc
+	}
+	let id = ins >> 20
+	let rs = ins >> 15 & 31
+	let value = if op >= 4 { rs } else { b.reg[rs] }
+	let old = CsrRead(b, id)
+	if b.status == FAULT { return pc }
+	if op & 3 == 1 {
+		CsrWrite(b, id, value)
+	} else if rs != 0 {
+		CsrWrite(b, id, if op & 3 == 2 { old | value } else { old & ~value })
+	}
+	b.reg[ins >> 7 & 31] = old
+	pc + 4
+}

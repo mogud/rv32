@@ -1,0 +1,74 @@
+//! 虚拟板外设。地址与 QEMU virt 的 UART0、CLINT、fw_cfg 对齐。GPIO 是本机扩展。
+const UART: I64 = 0x10000000
+const GPIO: I64 = 0x10012000
+const MSIP: I64 = 0x02000000
+const TIMECMP: I64 = 0x02004000
+const TIME: I64 = 0x0200bff8
+const FINISH: I64 = 0x100000
+
+fun ReadDevice(b: ^Board, address: I64) -> I64 {
+	if address == UART {
+		if b.head >= b.rx.Len() { return 0 }
+		let n = b.rx[b.head] as I64
+		b.head += 1
+		return n
+	}
+	if address == UART + 5 { return if b.head < b.rx.Len() { 0x61 } else { 0x60 } }
+	if address >= UART && address < UART + 8 { return 0 }
+	if address == TIME { return b.clock & MASK }
+	if address == TIME + 4 { return b.clock >> 32 }
+	if address == TIMECMP { return b.compare & MASK }
+	if address == TIMECMP + 4 { return b.compare >> 32 & MASK }
+	if address == MSIP { return b.software }
+	if address == GPIO { return b.buttons }
+	if address == GPIO + 12 { return b.leds }
+	if address == FW_PORT { return ReadPort(b) }
+	Fail(b, "unmapped read at " + Hex(address))
+	0
+}
+
+fun WriteDevice(b: ^Board, address: I64, value: I64) {
+	if address == UART {
+		if b.serial.Len() < SERIAL_LIMIT {
+			b.serial.Push((value & 255) as U8)
+		}
+		return
+	}
+	if address >= UART && address < UART + 8 { return }
+	if address == TIMECMP {
+		b.compare = b.compare & ~MASK | value & MASK
+		return
+	}
+	if address == TIMECMP + 4 {
+		b.compare = b.compare & MASK | value << 32
+		return
+	}
+	if address == MSIP {
+		b.software = value & 1
+		return
+	}
+	if address == GPIO + 12 {
+		b.leds = value
+		return
+	}
+	if address == GPIO + 4 || address == GPIO + 8 { return }
+	if address == FW_PORT + 8 {
+		b.selector = (value & 255) << 8 | value >> 8 & 255
+		b.cursor = 0
+		return
+	}
+	if address == FW_PORT + 16 {
+		b.dmaHigh = Swap(value)
+		return
+	}
+	if address == FW_PORT + 20 {
+		Transfer(b, value)
+		return
+	}
+	if address == FINISH {
+		b.code = if value == 0x5555 { 0 } else { value }
+		b.status = EXIT
+		return
+	}
+	Fail(b, "unmapped write at " + Hex(address))
+}

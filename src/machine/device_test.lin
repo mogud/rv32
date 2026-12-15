@@ -1,0 +1,64 @@
+@file:When(BuildTarget.IS_TEST)
+@file:Unsafe
+
+import std.testing
+
+@Test
+fun JumpRegisterAndMExtension(t: ^testing.Test) {
+	// auipc ra,0 / jalr x3,13(ra) / illegal / addi x4,zero,7 / addi x5,zero,6 / mul a0,x4,x5 / ebreak
+	let b = Program([0x00000097, 0x00d081e7, 0xffffffff, 0x00700213, 0x00600293, 0x02520533, 0x00100073])
+	defer Dispose(b)
+	t.Equal(Instruction(b), 0x97)
+	t.Equal(Run(b, 64), 6)
+	t.Equal(b.status, EXIT)
+	t.Equal(Register(b, 3), BASE + 8)
+	t.Equal(b.code, 42)
+}
+
+@Test
+fun BytesHalvesAndBoundaries(t: ^testing.Test) {
+	let b = Program([0x800000b7, 0xfff00113, 0x04208023, 0x04209123, 0x0400a183, 0x00100073])
+	defer Dispose(b)
+	_ = Run(b, 10)
+	t.Equal(b.status, EXIT)
+	t.Equal(Register(b, 3), 0xffff00ff)
+	let edge = Program([0x808000b7, 0xfff0a103])
+	defer Dispose(edge)
+	_ = Run(edge, 2)
+	t.Equal(edge.status, FAULT)
+	t.Equal(edge.pc, BASE + 4)
+}
+
+@Test
+fun RingBufferAndDmaInput(t: ^testing.Test) {
+	let b = New()
+	defer Dispose(b)
+	for k in 0..12 {
+		for i in 0..192 {
+			Send(b, (k + i) as U8)
+		}
+		for i in 0..192 {
+			t.Equal(ReadDevice(b, UART), k + i)
+		}
+	}
+	for i in 0..256 {
+		Send(b, i as U8)
+	}
+	for _ in 0..400 {
+		_ = ReadDevice(b, UART)
+		Send(b, 7)
+	}
+	t.Equal(Queued(b), 256)
+	for _ in 0..256 {
+		t.Equal(ReadDevice(b, UART), 7)
+	}
+	Put(b, 128, 0x19 << 16 | 10)
+	Put(b, 132, 68)
+	Put(b, 136, 0)
+	Put(b, 140, BASE + 512)
+	WriteDevice(b, FW_PORT + 20, Swap(BASE + 128))
+	t.Equal(Big32(b, 128), 0)
+	for i in 0..68 {
+		t.Equal(b.ram[512 + i] as I64, Directory(i))
+	}
+}

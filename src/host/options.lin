@@ -1,0 +1,97 @@
+//! 可复用的命令行入口。独立 rv32 从磁盘读固件，产品宿主可直接传入 @Embed 数据。
+import rv32.src.platform
+
+internal struct Options {
+	internal title: String
+	internal file: String = ""
+	internal screen: String = ""
+	internal keys: String = ""
+	internal frames: I64 = 1
+	internal limit: I64 = 1500000000
+	internal headless: Bool = false
+	internal smoke: Bool = false
+	internal stats: Bool = false
+	internal registers: Bool = false
+	internal help: Bool = false
+	internal error: String = ""
+}
+
+fun Integer(s: String, max: I64) -> I64 {
+	if s.Len() == 0 { return 0 }
+	var n = 0
+	for i in 0..s.Len() {
+		let c = s.ByteAt(i) as I64
+		if c < 48 || c > 57 { return 0 }
+		n = n * 10 + c - 48
+		if n > max { return 0 }
+	}
+	n
+}
+
+fun Help() {
+	Println("rv32 [firmware.elf] [--headless] [--frames N] [--ppm file.ppm]")
+	Println("     [--keys ASCII] [--limit instructions] [--stats] [--regs] [--smoke]")
+	Println("F5 reset   F9 pause/resume   F10 step   ASCII keys -> UART0")
+}
+
+fun Parse(title: String) -> ^Options {
+	let o = box Options{ title: title }
+	let args = platform.Args()
+	var i = 1
+	for i < args.Len() {
+		let arg = args[i]
+		i += 1
+		if arg == "--headless" {
+			o.headless = true
+		} else if arg == "--help" || arg == "-h" {
+			o.help = true
+		} else if arg == "--regs" {
+			o.registers = true
+		} else if arg == "--stats" {
+			o.stats = true
+		} else if arg == "--smoke" {
+			o.smoke = true
+		} else if arg == "--frames" || arg == "--limit" || arg == "--ppm" || arg == "--keys" {
+			if i >= args.Len() {
+				o.error = "missing value for " + arg
+				return o
+			}
+			let value = args[i]
+			i += 1
+			if arg == "--frames" {
+				o.frames = Integer(value, 1000000)
+				if o.frames == 0 {
+					o.error = "bad frame count"
+					return o
+				}
+			} else if arg == "--limit" {
+				o.limit = Integer(value, 1000000000000)
+				if o.limit == 0 {
+					o.error = "bad instruction limit"
+					return o
+				}
+			} else if arg == "--keys" {
+				o.keys = value
+			} else {
+				if value.Len() < 5 || !value.EndsWith(".ppm") {
+					o.error = "output must end in .ppm"
+					return o
+				}
+				o.screen = value
+				o.headless = true
+			}
+		} else if arg.StartsWith("-") || o.file != "" {
+			o.error = "unexpected argument: " + arg
+			return o
+		} else {
+			o.file = arg
+		}
+	}
+	if o.headless && o.smoke {
+		o.error = "choose either --headless or --smoke"
+	}
+	if o.screen != "" && o.file == o.screen {
+		o.error = "output would replace input"
+	}
+	o
+}

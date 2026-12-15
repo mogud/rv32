@@ -1,0 +1,132 @@
+@file:When(BuildTarget.IS_TEST)
+@file:Unsafe
+
+import std.ffi
+import std.testing
+
+fun Header(p: *U8) {
+	(p as *U32)[0] = 0x464c457f
+	p[4] = 1
+	p[5] = 1
+	p[6] = 1
+	(p as *U16)[8] = 2
+	(p as *U16)[9] = 243
+	(p as *U32)[5] = 1
+	(p as *U32)[6] = BASE as U32
+	(p as *U32)[7] = 52
+	(p as *U16)[20] = 52
+	(p as *U16)[21] = 32
+	(p as *U16)[22] = 1
+	let ph = (p + 52) as *U32
+	ph[0] = 1
+	ph[1] = 84
+	ph[2] = BASE as U32
+	ph[3] = BASE as U32
+	ph[4] = 4
+	ph[5] = 8
+	ph[6] = 5
+	(p as *U32)[21] = 0x00100073
+}
+
+@Test
+fun LoaderAndReboot(t: ^testing.Test) {
+	let b = New()
+	defer Dispose(b)
+	var bytes: Array[U8, 88] = Array.Zero()
+	Header(bytes.AsPtr())
+	let image = ffi.StringFromBytes(bytes.AsPtr(), 88)
+	t.Assert(Boot(b, image))
+	t.Equal(Run(b, 1), 1)
+	t.Equal(b.status, EXIT)
+	b.ram[4] = 99
+	b.reg[7] = 42
+	Send(b, 90)
+	t.Assert(Boot(b, image))
+	t.Equal(b.ram[4] as I64, 0)
+	t.Equal(Register(b, 7), 0)
+	t.Equal(b.instructions, 0)
+	t.Equal(ReadDevice(b, UART + 5), 0x60)
+	t.Equal(b.status, RUN)
+}
+
+@Test
+fun MalformedImages(t: ^testing.Test) {
+	let b = New()
+	defer Dispose(b)
+	var bytes: Array[U8, 88] = Array.Zero()
+	Header(bytes.AsPtr())
+	for length in 0..88 {
+		t.Assert(!Boot(b, ffi.StringFromBytes(bytes.AsPtr(), length)))
+	}
+	let p = bytes.AsPtr()
+	p[36] = 1
+	t.Assert(!Boot(b, ffi.StringFromBytes(p, 88)))
+	p[36] = 0
+	p[76] = 4
+	t.Assert(!Boot(b, ffi.StringFromBytes(p, 88)))
+	p[76] = 5
+	(p as *U32)[16] = (BASE + RAM_BYTES - 4) as U32
+	t.Assert(!Boot(b, ffi.StringFromBytes(p, 88)))
+	t.Equal(b.status, FAULT)
+}
+
+fun Put(b: ^Board, off: I64, n: I64) {
+	((b.ram + off) as *U32)[0] = Swap(n) as U32
+}
+
+fun Post(b: ^Board) {
+	Put(b, 128, FB_ID << 16 | 0x18)
+	Put(b, 132, 28)
+	Put(b, 136, 0)
+	Put(b, 140, BASE + 256)
+	WriteDevice(b, FW_PORT + 16, 0)
+	WriteDevice(b, FW_PORT + 20, Swap(BASE + 128))
+}
+
+@Test
+fun FramebufferAndDma(t: ^testing.Test) {
+	let b = New()
+	defer Dispose(b)
+	WriteDevice(b, FW_PORT + 8, 0x1900)
+	for i in 0..68 {
+		t.Equal(ReadDevice(b, FW_PORT), Directory(i))
+	}
+	t.Equal(Directory(3), 1)
+	t.Equal(Directory(9), FB_ID)
+	Put(b, 260, BASE + 512)
+	Put(b, 264, 0x34325258)
+	Put(b, 272, 2)
+	Put(b, 276, 2)
+	Put(b, 280, 12)
+	Post(b)
+	t.Equal(Big32(b, 128), 0)
+	t.Equal(b.frames, 1)
+	t.Equal(Width(b), 2)
+	t.Equal(Stride(b), 12)
+	((b.ram + 528) as *U32)[0] = 0xff12ab56
+	t.Equal(Pixel(b, 1, 1), 0x12ab56)
+	t.Equal(Pixel(b, -1, 0), 0)
+	t.Equal(Pixel(b, 2, 0), 0)
+	Put(b, 260, BASE + RAM_BYTES - 8)
+	Post(b)
+	t.Equal(Big32(b, 128), 1)
+	t.Equal(b.frames, 1)
+	t.Equal(FrameAddress(b), BASE + 512)
+	WriteDevice(b, FW_PORT + 20, Swap(BASE + RAM_BYTES - 8))
+	t.Equal(b.status, FAULT)
+}
+
+@Test
+fun BoundsAndDispose(t: ^testing.Test) {
+	t.Assert(InRange(BASE, RAM_BYTES))
+	t.Assert(!InRange(BASE - 1, 1))
+	t.Assert(!InRange(BASE, -1))
+	t.Assert(!InRange(BASE + RAM_BYTES, 1))
+	t.Assert(!InRange(BASE + 1, 0x7fffffffffffffff))
+	let b = New()
+	Dispose(b)
+	Dispose(b)
+	t.Assert(!Boot(b, ""))
+	t.Equal(Register(b, 0), 0)
+	t.Equal(Pixels(b) as I64, 0)
+}
