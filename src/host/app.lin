@@ -1,7 +1,7 @@
 //! 执行器只解释指令并呈现客机显存。宿主不包含特定仪器的绘制代码。
+import std.fs
 import std.time
 import rv32.src.machine
-import rv32.src.platform
 
 fun Save(b: ^machine.Board, path: String) -> Bool {
 	let w = machine.Width(b)
@@ -20,7 +20,7 @@ fun Save(b: ^machine.Board, path: String) -> Bool {
 			bytes.Push(pixel as U8)
 		}
 	}
-	platform.Write(path, bytes)
+	fs.WriteBytes(path, bytes)
 }
 
 fun Input(b: ^machine.Board, keys: String) {
@@ -99,7 +99,7 @@ pub fun Launch(image: String, title: String) -> I64 {
 		Help()
 		return 0
 	}
-	let raw = if o.file != "" { platform.Read(o.file) } else { image }
+	let raw = if o.file != "" { fs.ReadText(o.file) } else { image }
 	if raw.Len() == 0 {
 		Println("rv32: cannot read " + o.file)
 		return 2

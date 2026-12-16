@@ -27,7 +27,7 @@ Linux 窗口使用系统 X11 或 XWayland。macOS ARM64 窗口需要 [XQuartz](h
 
 ## 从源码构建
 
-使用 [just](https://github.com/casey/just)。`just setup` 下载并校验官方 Lin 0.9.1，在当前项目的 `.lin/` 下安装 SDK。已有合适的 `lin` 命令时也可直接构建。
+使用 [just](https://github.com/casey/just)。`just setup` 下载并校验官方 Lin 0.10.0，在当前项目的 `.lin/` 下安装 SDK。已有合适的 `lin` 命令时也可直接构建。
 
 ```sh
 just setup
@@ -86,5 +86,5 @@ CPU 实现整数 RV32I 和 M 运算、常用机器态 CSR、软件与定时中�
 
 - [src/machine](src/machine) 保存解释器、ELF、CSR、MMIO 和 ramfb 的实现与测试。
 - [src/host](src/host) 负责命令行、批处理和原生窗口。
-- [src/platform](src/platform) 处理各平台的文件与命令行编码。
+- 命令行和文件读写共用 Lin 的 `std.os` 和 `std.fs`，Windows 也可以直接传入带中文、空格和 emoji 的路径。
 - [docs/lin-issues.md](docs/lin-issues.md) 记录开发时遇到的 Lin 问题与绕法。

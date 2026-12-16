@@ -1,5 +1,5 @@
 //! 可复用的命令行入口。独立 rv32 从磁盘读固件，产品宿主可直接传入 @Embed 数据。
-import rv32.src.platform
+import std.os
 
 internal struct Options {
 	internal title: String
@@ -36,7 +36,7 @@ fun Help() {
 
 fun Parse(title: String) -> ^Options {
 	let o = box Options{ title: title }
-	let args = platform.Args()
+	let args = os.Args()
 	var i = 1
 	for i < args.Len() {
 		let arg = args[i]

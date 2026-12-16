@@ -1,5 +1,6 @@
 @file:When(BuildTarget.IS_TEST)
 
+import std.fs
 import std.testing
 import rv32.src.machine
 
@@ -44,4 +45,16 @@ fun ArgumentNumbers(t: ^testing.Test) {
 	t.Equal(Integer("1x", 90), 0)
 	t.Equal(Integer("90", 90), 90)
 	t.Equal(Integer("91", 90), 0)
+}
+
+@Test
+fun UnicodeFramePath(t: ^testing.Test) {
+	let b = machine.New()
+	defer machine.Dispose(b)
+	b.width = 1
+	b.height = 1
+	let file = t.TempDir() + "/色卡 🟦 01.ppm"
+	t.Assert(Save(b, file))
+	t.Assert(fs.Exists(file))
+	t.Equal(fs.ReadText(file), "P6\n1 1\n255\n\0\0\0")
 }

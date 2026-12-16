@@ -118,7 +118,8 @@ fun stretchMode(dc: I64, mode: I32) -> I32
 @Extern("PatBlt", lib: "gdi32")
 fun clearRect(dc: I64, x: I32, y: I32, w: I32, h: I32, rop: U32) -> I32
 
-unsafe var active: ?^Session = .None
+@Extern("MultiByteToWideChar", lib: "kernel32")
+fun toUtf16(page: U32, flags: U32, src: *U8, length: I32, dst: *U16, capacity: I32) -> I32
 
 @Extern("PeekMessageW", lib: "user32")
 fun peekMessage(msg: *I64, hwnd: I64, first: U32, last: U32, flags: U32) -> I32

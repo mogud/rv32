@@ -5,10 +5,21 @@
 import core.math
 import std.ffi
 import std.time
-import rv32.src.platform
 import rv32.src.machine
 
 const STYLE: U32 = 0x00cf0000
+unsafe var active: ?^Session = .None
+
+fun Wide(str: String, dst: *U16, capacity: I64) -> I32 {
+	var n: I32 = 0
+	if str.Len() > 0 {
+		pin (str) {
+			n = toUtf16(65001, 0, str.AsPtr(), str.Len() as I32, dst, (capacity - 1) as I32)
+		}
+	}
+	dst[n as I64] = 0
+	n
+}
 
 fun CreateViewer(instance: I64, name: *U16, title: *U16) -> I64 {
 	var work: Array[I32, 4] = [0, 0, 1440, 900]
@@ -69,8 +80,8 @@ fun Window(o: ^Options, b: ^machine.Board, raw: String) -> I64 {
 	let instance = moduleHandle(0)
 	var name: Array[U16, 64] = Array.Zero()
 	var title: Array[U16, 128] = Array.Zero()
-	_ = platform.Wide("Lin.RV32.Display", name.AsPtr(), 64)
-	_ = platform.Wide(o.title, title.AsPtr(), 128)
+	_ = Wide("Lin.RV32.Display", name.AsPtr(), 64)
+	_ = Wide(o.title, title.AsPtr(), 128)
 	let handler = ffi.CFunc.Of(WindowProc)
 	let wc = WindowClass{
 		proc: handler as I64
@@ -143,7 +154,7 @@ fun Paint(dc: I64, s: ^Session) -> Bool {
 
 fun Title(hwnd: I64, s: ^Session) {
 	var title: Array[U16, 128] = Array.Zero()
-	_ = platform.Wide(Caption(s), title.AsPtr(), 128)
+	_ = Wide(Caption(s), title.AsPtr(), 128)
 	_ = setTitle(hwnd, title.AsPtr())
 }
 
