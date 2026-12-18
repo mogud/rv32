@@ -1,6 +1,6 @@
 # rv32
 
-用 [Lin](https://github.com/mogud/lin) 写的单核 RV32IM 裸机模拟器。在桌面上直接运行小型 RISC-V ELF 固件，观察串口日志、屏幕、寄存器和定时器中断。CPU、ELF 装载器、总线与设备模型都是 Lin 代码。
+用 [Lin](https://github.com/linlang-dev/lin) 写的单核 RV32IM 裸机模拟器。在桌面上直接运行小型 RISC-V ELF 固件，观察串口日志、屏幕、寄存器和定时器中断。CPU、ELF 装载器、总线与设备模型都是 Lin 代码。
 
 [LinScope](https://github.com/mogud/scope) 用它运行一个双通道示波器。仓库本身附带一份更小的 [RAMFB 色卡](examples/ramfb/src/main.lin)，从查询设备目录到写像素都在固件内完成。
 
