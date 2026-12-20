@@ -64,7 +64,7 @@ pub fun Boot(b: ^Board, image: String) -> Bool {
 		let offset = DWord(image, p + 12) - BASE
 		let bytes = DWord(image, p + 16)
 		if bytes > 0 {
-			pin (image) {
+			fixed (image) {
 				mem.Copy(b.ram + offset, image.AsPtr() + start, bytes)
 			}
 		}

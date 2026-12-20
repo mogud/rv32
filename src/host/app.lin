@@ -20,7 +20,10 @@ fun Save(b: ^machine.Board, path: String) -> Bool {
 			bytes.Push(pixel as U8)
 		}
 	}
-	fs.WriteBytes(path, bytes)
+	match fs.WriteBytes(path, bytes) {
+		.Ok(_) => true
+		.Err(_) => false
+	}
 }
 
 fun Input(b: ^machine.Board, keys: String) {
@@ -99,7 +102,14 @@ pub fun Launch(image: String, title: String) -> I64 {
 		Help()
 		return 0
 	}
-	let raw = if o.file != "" { fs.ReadText(o.file) } else { image }
+	let raw = if o.file != "" {
+		match fs.ReadText(o.file) {
+			.Ok(data) => data
+			.Err(_) => ""
+		}
+	} else {
+		image
+	}
 	if raw.Len() == 0 {
 		Println("rv32: cannot read " + o.file)
 		return 2

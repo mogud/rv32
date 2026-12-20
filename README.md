@@ -29,7 +29,7 @@ Linux 窗口使用系统 X11 或 XWayland。macOS ARM64 窗口需要 [XQuartz](h
 
 ## 从源码构建
 
-使用 [just](https://github.com/casey/just)。`just setup` 下载并校验官方 Lin 0.11.1，在当前项目的 `.lin/` 下安装 SDK。已有合适的 `lin` 命令时也可直接构建。
+使用 [just](https://github.com/casey/just)。`just setup` 下载并校验官方 Lin 0.18.0，在当前项目的 `.lin/` 下安装 SDK。已有合适的 `lin` 命令时也可直接构建。
 
 ```sh
 just setup

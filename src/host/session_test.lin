@@ -56,5 +56,9 @@ fun UnicodeFramePath(t: ^testing.Test) {
 	let file = t.TempDir() + "/色卡 🟦 01.ppm"
 	t.Assert(Save(b, file))
 	t.Assert(fs.Exists(file))
-	t.Equal(fs.ReadText(file), "P6\n1 1\n255\n\0\0\0")
+	let text = match fs.ReadText(file) {
+		.Ok(content) => content
+		.Err(_) => ""
+	}
+	t.Equal(text, "P6\n1 1\n255\n\0\0\0")
 }
