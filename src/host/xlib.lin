@@ -2,7 +2,7 @@
 //! Linux 使用系统 Xlib，macOS 使用 XQuartz。两个平台共用 64 位 Xlib ABI。
 @file:When(BuildTarget.OS == .Linux || BuildTarget.OS == .MacOS)
 
-import std.ffi
+import core.ffi
 
 @Extern("dlopen", lib: "c")
 fun library(path: *ffi.CChar, flags: I32) -> I64

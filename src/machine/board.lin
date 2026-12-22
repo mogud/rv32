@@ -1,7 +1,7 @@
 //! 单核 RV32 小型开发板。每台实例独占一片连续物理内存和一组寄存器。
 @file:Unsafe
 
-import std.ffi
+import std.alloc
 import core.mem
 
 pub const BASE: I64 = 0x80000000
@@ -49,11 +49,14 @@ pub struct Board {
 }
 
 pub fun New() -> ^Board {
-	let storage = ffi.AllocBytes(RAM_BYTES + 32 * 8)
+	let storage = match alloc.TryAlloc[U8](RAM_BYTES + 32 * 8) {
+		.Some(p) => p
+		.None => 0 as *U8
+	}
 	let serial: List[U8] = []
 	let input: List[U8] = []
 	let b = box Board{
-		ram: storage as *U8
+		ram: storage
 		reg: 0 as *I64
 		serial: serial
 		rx: input
@@ -69,7 +72,7 @@ pub fun New() -> ^Board {
 
 pub fun Dispose(b: ^Board) {
 	if b.ram as I64 != 0 {
-		ffi.Free(b.ram as *ffi.CVoid)
+		alloc.Free(b.ram)
 	}
 	b.ram = 0 as *U8
 	b.reg = 0 as *I64

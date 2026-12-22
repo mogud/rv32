@@ -42,7 +42,7 @@ fun Click(s: ^Session, x: I64, y: I64) {
 	let px = (x - v.x) * machine.Width(s.board) / v.w
 	let py = (y - v.y) * machine.Height(s.board) / v.h
 	// SGR 鼠标按下格式，坐标单位为像素，从 1 开始。
-	let event = "\x1b[<0;" + I64ToString(px + 1) + ";" + I64ToString(py + 1) + "M"
+	let event = "\x1B[<0;" + I64ToString(px + 1) + ";" + I64ToString(py + 1) + "M"
 	if machine.Queued(s.board) + event.Len() <= 256 {
 		Input(s.board, event)
 	}

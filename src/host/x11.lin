@@ -2,7 +2,9 @@
 @file:When(BuildTarget.OS == .Linux || BuildTarget.OS == .MacOS)
 @file:Unsafe
 
-import std.ffi
+import core.ffi
+import std.alloc
+import std.ffi as sffi
 import std.time
 import rv32.src.machine
 
@@ -20,11 +22,13 @@ fun Upload(api: ^Xlib, d: I64, w: I64, s: ^Session) -> Bool {
 	let height = machine.Height(b)
 	var pitch = machine.Stride(b)
 	var pixels = src
-	var storage = 0 as *ffi.CVoid
+	var storage = 0 as *U8
 	if width != v.w || height != v.h {
-		storage = ffi.AllocBytes(v.w * v.h * 4)
-		if storage as I64 == 0 { return false }
-		pixels = storage as *U8
+		storage = match alloc.TryAlloc[U8](v.w * v.h * 4) {
+			.Some(p) => p
+			.None => return false
+		}
+		pixels = storage
 		let dst = pixels as *U32
 		for y in 0..v.h {
 			let row = (src + y * height / v.h * pitch) as *U32
@@ -36,7 +40,7 @@ fun Upload(api: ^Xlib, d: I64, w: I64, s: ^Session) -> Bool {
 	}
 	defer {
 		if storage as I64 != 0 {
-			ffi.Free(storage)
+			alloc.Free(storage)
 		}
 	}
 	let image = api.xImage.Call(d, api.xVisual.Call(d, screen), depth as U32, 2, 0, pixels, v.w as U32, v.h as U32, 32, pitch as I32)
@@ -54,10 +58,12 @@ fun Upload(api: ^Xlib, d: I64, w: I64, s: ^Session) -> Bool {
 }
 
 fun XTitle(api: ^Xlib, d: I64, w: I64, s: ^Session) {
-	let name = ffi.ToCString(Caption(s))
-	if name as I64 != 0 {
-		_ = api.xName.Call(d, w, name)
-		ffi.Free(name as *ffi.CVoid)
+	match sffi.ToCString(Caption(s)) {
+		.Some(name) => {
+			_ = api.xName.Call(d, w, name)
+			alloc.Free(name)
+		}
+		.None => {}
 	}
 }
 

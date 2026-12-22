@@ -20,7 +20,7 @@ fun Save(b: ^machine.Board, path: String) -> Bool {
 			bytes.Push(pixel as U8)
 		}
 	}
-	match fs.WriteBytes(path, bytes) {
+	match fs.WriteBytes(path, bytes.AsSlice()) {
 		.Ok(_) => true
 		.Err(_) => false
 	}

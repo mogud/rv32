@@ -79,5 +79,5 @@ fun Transfer(b: ^Board, low: I64) {
 	for i in 0..3 {
 		b.ram[off + i] = 0
 	}
-	b.ram[off + 3] = if ok { 0 } else { 1 } as U8
+	b.ram[off + 3] = (if ok { 0 } else { 1 }) as U8
 }

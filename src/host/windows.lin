@@ -3,7 +3,7 @@
 @file:Unsafe
 
 import core.math
-import std.ffi
+import core.ffi
 import std.time
 import rv32.src.machine
 

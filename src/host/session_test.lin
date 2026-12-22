@@ -28,7 +28,7 @@ fun LetterboxAndInput(t: ^testing.Test) {
 	Click(s, 1120, 360)
 	t.Equal(machine.Queued(b), 0)
 	Click(s, 640, 360)
-	t.Equal(machine.Queued(b), "\x1b[<0;321;241M".Len())
+	t.Equal(machine.Queued(b), "\x1B[<0;321;241M".Len())
 	s.width = 640
 	s.height = 720
 	t.Equal(Fit(s).y, 120)
