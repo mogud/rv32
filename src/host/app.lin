@@ -7,7 +7,7 @@ fun Save(b: ^machine.Board, path: String) -> Bool {
 	let w = machine.Width(b)
 	let h = machine.Height(b)
 	if w == 0 || h == 0 { return false }
-	let header = "P6\n" + I64ToString(w) + " " + I64ToString(h) + "\n255\n"
+	let header = "P6\n" + w.ToString() + " " + h.ToString() + "\n255\n"
 	let bytes: List[U8] = []
 	for i in 0..header.Len() {
 		bytes.Push(header.ByteAt(i))
@@ -39,17 +39,17 @@ fun Flush(b: ^machine.Board) {
 }
 
 fun Report(b: ^machine.Board, start: I64) {
-	Println("pc=" + machine.Hex(b.pc) + " instructions=" + I64ToString(b.instructions) + " irq=" + I64ToString(b.trapCount) + " frames=" + I64ToString(b.frames) + " display=" + I64ToString(machine.Width(b)) + "x" + I64ToString(machine.Height(b)) + " elapsed=" + I64ToString(time.ElapsedNanos(start) / 1000000) + "ms")
+	Println("pc=" + machine.Hex(b.pc) + " instructions=" + b.instructions.ToString() + " irq=" + b.trapCount.ToString() + " frames=" + b.frames.ToString() + " display=" + machine.Width(b).ToString() + "x" + machine.Height(b).ToString() + " elapsed=" + (time.ElapsedNanos(start) / 1000000).ToString() + "ms")
 }
 
 fun Registers(b: ^machine.Board) {
 	Println("pc=" + machine.Hex(b.pc) + " instruction=" + machine.Hex(machine.Instruction(b)))
 	for row in 0..8 {
-		var line = StringBuilder.New()
+		let line = StringBuilder.New()
 		for col in 0..4 {
 			let i = row * 4 + col
 			line.Append(if i < 10 { "x0" } else { "x" })
-			line.Append(I64ToString(i))
+			line.Append(i.ToString())
 			line.Append("=")
 			line.Append(machine.Hex(machine.Register(b, i)))
 			if col < 3 {
@@ -85,7 +85,7 @@ fun Batch(o: ^Options, b: ^machine.Board) -> I64 {
 		return 6
 	}
 	if b.status == machine.EXIT && b.code != 0 {
-		Println("guest exit " + I64ToString(b.code))
+		Println("guest exit " + b.code.ToString())
 		return 7
 	}
 	0

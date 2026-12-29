@@ -22,12 +22,12 @@ fun Wide(str: String, dst: *U16, capacity: I64) -> I32 {
 }
 
 fun CreateViewer(instance: I64, name: *U16, title: *U16) -> I64 {
-	var work: Array[I32, 4] = [0, 0, 1440, 900]
+	let work: Array[I32, 4] = [0, 0, 1440, 900]
 	_ = systemParameters(48, 0, work.AsPtr(), 0)
 	let sw = (work[2] - work[0]) as I64
 	let sh = (work[3] - work[1]) as I64
 	let dpi = systemDpi()
-	var frame: Array[I32, 4] = Array.Zero()
+	let frame: Array[I32, 4] = Array.Zero()
 	_ = adjustRect(frame.AsPtr(), STYLE, 0, 0, dpi)
 	let dw = (frame[2] - frame[0]) as I64
 	let dh = (frame[3] - frame[1]) as I64
@@ -42,13 +42,13 @@ fun CreateViewer(instance: I64, name: *U16, title: *U16) -> I64 {
 }
 
 fun Loop(hwnd: I64, s: ^Session) -> I64 {
-	var procs: Array[U32, 2] = Array.Zero()
+	let procs: Array[U32, 2] = Array.Zero()
 	if consoleProcesses(procs.AsPtr(), 2) == 1 {
 		_ = freeConsole()
 	}
 	_ = showWindow(hwnd, 5)
 	_ = invalidate(hwnd, 0, 0)
-	var msg: Array[I64, 8] = Array.Zero()
+	let msg: Array[I64, 8] = Array.Zero()
 	for true {
 		for peekMessage(msg.AsPtr(), 0, 0, 0, 1) != 0 {
 			if msg[1] & 0xffffffff == 0x12 { return msg[2] }
@@ -78,8 +78,8 @@ fun Loop(hwnd: I64, s: ^Session) -> I64 {
 fun Window(o: ^Options, b: ^machine.Board, raw: String) -> I64 {
 	_ = setAwareness(-4)
 	let instance = moduleHandle(0)
-	var name: Array[U16, 64] = Array.Zero()
-	var title: Array[U16, 128] = Array.Zero()
+	let name: Array[U16, 64] = Array.Zero()
+	let title: Array[U16, 128] = Array.Zero()
 	_ = Wide("Lin.RV32.Display", name.AsPtr(), 64)
 	_ = Wide(o.title, title.AsPtr(), 128)
 	let handler = ffi.CFunc.Of(WindowProc)
@@ -90,19 +90,19 @@ fun Window(o: ^Options, b: ^machine.Board, raw: String) -> I64 {
 		name: name.AsPtr()
 	}
 	if registerClass(&wc) == 0 {
-		Println("RegisterClassW failed " + I64ToString(lastError() as I64))
+		Println("RegisterClassW failed " + (lastError() as I64).ToString())
 		return 2
 	}
 	let hwnd = CreateViewer(instance, name.AsPtr(), title.AsPtr())
 	if hwnd == 0 {
-		Println("CreateWindowExW failed " + I64ToString(lastError() as I64))
+		Println("CreateWindowExW failed " + (lastError() as I64).ToString())
 		return 2
 	}
 	let caption: I32 = 0x00201811
 	let text: I32 = 0x00FBEFE6
 	_ = dwmSet(hwnd, 35, &caption, 4)
 	_ = dwmSet(hwnd, 36, &text, 4)
-	var rect: Array[I32, 4] = Array.Zero()
+	let rect: Array[I32, 4] = Array.Zero()
 	_ = clientRect(hwnd, rect.AsPtr())
 
 	let s = box Session{
@@ -153,7 +153,7 @@ fun Paint(dc: I64, s: ^Session) -> Bool {
 }
 
 fun Title(hwnd: I64, s: ^Session) {
-	var title: Array[U16, 128] = Array.Zero()
+	let title: Array[U16, 128] = Array.Zero()
 	_ = Wide(Caption(s), title.AsPtr(), 128)
 	_ = setTitle(hwnd, title.AsPtr())
 }
@@ -186,7 +186,7 @@ fun WindowProc(hwnd: I64, msg: U32, wp: I64, lp: I64) -> I64 {
 			return 0
 		}
 		if msg == WM_PAINT {
-			var info: Array[I64, 10] = Array.Zero()
+			let info: Array[I64, 10] = Array.Zero()
 			let dc = beginPaint(hwnd, info.AsPtr())
 			_ = Paint(dc, s)
 			_ = endPaint(hwnd, info.AsPtr())

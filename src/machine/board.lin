@@ -1,7 +1,7 @@
 //! 单核 RV32 小型开发板。每台实例独占一片连续物理内存和一组寄存器。
 @file:Unsafe
 
-import std.alloc
+import core.alloc
 import core.mem
 
 pub const BASE: I64 = 0x80000000
@@ -120,7 +120,7 @@ fun Fail(b: ^Board, message: String) {
 
 pub fun Hex(value: I64) -> String {
 	let digits = "0123456789ABCDEF"
-	var s = StringBuilder.New()
+	let s = StringBuilder.New()
 	s.Append("0x")
 	for i in 0..8 {
 		s.AppendByte(digits.ByteAt(value >> (7 - i) * 4 & 15))
@@ -185,7 +185,7 @@ pub fun Leds(b: ^Board) -> I64 {
 }
 
 pub fun Drain(b: ^Board) -> String {
-	var s = StringBuilder.New()
+	let s = StringBuilder.New()
 	for byte in b.serial {
 		s.AppendByte(byte)
 	}

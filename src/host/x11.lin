@@ -3,7 +3,7 @@
 @file:Unsafe
 
 import core.ffi
-import std.alloc
+import core.alloc
 import std.ffi as sffi
 import std.time
 import rv32.src.machine
@@ -69,7 +69,7 @@ fun XTitle(api: ^Xlib, d: I64, w: I64, s: ^Session) {
 
 fun XKey(api: ^Xlib, d: I64, w: I64, s: ^Session, ev: *I64) {
 	var symbol: I64 = 0
-	var buf: Array[U8, 16] = Array.Zero()
+	let buf: Array[U8, 16] = Array.Zero()
 	let n = api.xLookup.Call(ev, buf.AsPtr(), 16, &symbol, 0)
 	if symbol == 0xffc2 {
 		Reset(s)
@@ -122,7 +122,7 @@ fun Window(o: ^Options, b: ^machine.Board, raw: String) -> I64 {
 		return 0
 	}
 	_ = api.xMap.Call(d, w)
-	var event: Array[I64, 24] = Array.Zero()
+	let event: Array[I64, 24] = Array.Zero()
 	for true {
 		var dirty = false
 		for api.xPending.Call(d) > 0 {

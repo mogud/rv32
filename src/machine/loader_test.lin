@@ -32,7 +32,7 @@ fun Header(p: *U8) {
 fun LoaderAndReboot(t: ^testing.Test) {
 	let b = New()
 	defer Dispose(b)
-	var bytes: Array[U8, 88] = Array.Zero()
+	let bytes: Array[U8, 88] = Array.Zero()
 	Header(bytes.AsPtr())
 	let image = ffi.StringFromBytes(bytes.AsPtr(), 88)
 	t.Assert(Boot(b, image))
@@ -53,7 +53,7 @@ fun LoaderAndReboot(t: ^testing.Test) {
 fun MalformedImages(t: ^testing.Test) {
 	let b = New()
 	defer Dispose(b)
-	var bytes: Array[U8, 88] = Array.Zero()
+	let bytes: Array[U8, 88] = Array.Zero()
 	Header(bytes.AsPtr())
 	for length in 0..88 {
 		t.Assert(!Boot(b, ffi.StringFromBytes(bytes.AsPtr(), length)))

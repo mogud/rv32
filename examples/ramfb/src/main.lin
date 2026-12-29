@@ -1,6 +1,7 @@
 //! 最小 RAMFB 色卡，使用 QEMU virt 的 fw_cfg 目录和大端 DMA 描述符。
 import core.fmt
 import core.arch
+import core.mem
 
 const FB: I64 = 0x80100000
 const WIDTH: I64 = 640
@@ -14,12 +15,12 @@ struct Serial {}
 
 def Serial: fmt.ByteWriter {
 	pub fun WriteByte(var self, b: U8) {
-		VolatileWrite(0x10000000 as *U8, b)
+		mem.VolatileWrite(0x10000000 as *U8, b)
 	}
 }
 
 fun NextByte() -> I64 {
-	VolatileRead(PORT as *U8) as I64
+	mem.VolatileRead(PORT as *U8) as I64
 }
 
 fun NextWord(n: I64) -> I64 {
@@ -31,7 +32,7 @@ fun NextWord(n: I64) -> I64 {
 }
 
 fun Find() -> I64 {
-	VolatileWrite((PORT + 8) as *U16, 0x1900 as U16)
+	mem.VolatileWrite((PORT + 8) as *U16, 0x1900 as U16)
 	let count = NextWord(4)
 	if count > 4096 { return 0 }
 	for _ in 0..count {
@@ -55,7 +56,7 @@ fun Find() -> I64 {
 
 fun BE(ptr: I64, v: I64) {
 	for i in 0..4 {
-		VolatileWrite((ptr + i) as *U8, (v >> (3 - i) * 8 & 255) as U8)
+		mem.VolatileWrite((ptr + i) as *U8, (v >> (3 - i) * 8 & 255) as U8)
 	}
 }
 
@@ -72,10 +73,10 @@ fun Open(id: I64) -> Bool {
 	BE(DESC + 8, 0)
 	BE(DESC + 12, CFG)
 	arch.Dsb()
-	VolatileWrite((PORT + 16) as *U32, 0 as U32)
-	VolatileWrite((PORT + 20) as *U32, 0x00017f80 as U32)
+	mem.VolatileWrite((PORT + 16) as *U32, 0 as U32)
+	mem.VolatileWrite((PORT + 20) as *U32, 0x00017f80 as U32)
 	arch.Dsb()
-	VolatileRead(DESC as *U32) == 0 as U32
+	mem.VolatileRead(DESC as *U32) == 0 as U32
 }
 
 fun Block(x: I64, y: I64, w: I64, h: I64, c: I64) {
