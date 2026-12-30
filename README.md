@@ -29,7 +29,7 @@ Linux 窗口使用系统 X11 或 XWayland。macOS ARM64 窗口需要 [XQuartz](h
 
 ## 从源码构建
 
-使用 [just](https://github.com/casey/just)。`just setup` 下载并校验官方 Lin 0.22.0-rc.1，在当前项目的 `.lin/` 下安装 SDK。已有合适的 `lin` 命令时也可直接构建。
+使用 [just](https://github.com/casey/just)。`just setup` 下载并校验官方 Lin 0.22.0-rc.2，在当前项目的 `.lin/` 下安装 SDK。已有合适的 `lin` 命令时也可直接构建。
 
 ```sh
 just setup
@@ -42,7 +42,7 @@ just demo
 - `just package` 打包可执行文件、色卡 ELF 与使用说明。
 - `just run path/to/my.elf --stats` 运行自己的固件。先确认链接地址和外围设备与下表一致。
 
-在没有 just 的 Linux 环境也可以用 `sh scripts/setup.sh` 安装 Lin，运行 `.lin/sdk/0.22.0-rc.1/bin/lin build -o .lin/bin/rv32`，再进入 `examples/ramfb`，运行 `../../.lin/sdk/0.22.0-rc.1/bin/lin build --bare --target riscv32-none --soft-float -o ../../.lin/bin/ramfb.elf`。
+在没有 just 的 Linux 环境也可以用 `sh scripts/setup.sh` 安装 Lin，运行 `.lin/sdk/0.22.0-rc.2/bin/lin build -o .lin/bin/rv32`，再进入 `examples/ramfb`，运行 `../../.lin/sdk/0.22.0-rc.2/bin/lin build --bare --target riscv32-none --soft-float -o ../../.lin/bin/ramfb.elf`。
 
 ## 批处理和嵌入
 
