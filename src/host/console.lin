@@ -1,4 +1,4 @@
-@file:When(BuildTarget.OS != .Windows && BuildTarget.OS != .Linux && BuildTarget.OS != .MacOS)
+@file:When(BuildTarget.OS != .Windows && BuildTarget.OS != .Linux && BuildTarget.OS != .MacOS && BuildTarget.OS != .Custom)
 
 import rv32.src.machine
 

@@ -1,0 +1,259 @@
+//! LinOS (x86_64-custom) 原生窗口后端。通过 os_win_* 系统调用呈现客机 XRGB8888 显存。
+@file:When(BuildTarget.OS == .Custom)
+@file:Unsafe
+
+import rv32.src.machine
+
+const WIN_EVT_KEY_DOWN: U32 = 1u32
+const WIN_EVT_MOUSE_DOWN: U32 = 4u32
+const WIN_EVT_CLOSE: U32 = 6u32
+
+const KEY_ESC: U32 = 0x01u32
+const KEY_F5: U32 = 0x3Fu32
+const KEY_F9: U32 = 0x43u32
+const KEY_F10: U32 = 0x44u32
+const KEY_ARROW_UP: U32 = 0xE048u32
+const KEY_ARROW_DOWN: U32 = 0xE050u32
+const KEY_ARROW_LEFT: U32 = 0xE04Bu32
+const KEY_ARROW_RIGHT: U32 = 0xE04Du32
+
+const IDLE_SLEEP_NS: I64 = 12000000
+const BG_COLOR: U32 = 0x00101820u32
+
+@ReprC
+struct ScreenInfo {
+	width: U32
+	height: U32
+	stridePixels: U32
+	pixelFormat: U32
+}
+
+struct WinSize {
+	w: I64
+	h: I64
+}
+
+@ReprC
+struct WinEvent {
+	kind: U32
+	code: U32
+	ch: U32
+	mods: U32
+	x: I32
+	y: I32
+	reserved0: U32
+	reserved1: U32
+}
+
+@Extern("os_win_get_screen_info")
+unsafe fun OsWinGetScreenInfo(outInfo: *ScreenInfo) -> I32
+
+@Extern("os_win_create")
+unsafe fun OsWinCreate(title: *U8, titleLen: USize, width: I32, height: I32) -> I64
+
+@Extern("os_win_present_xrgb")
+unsafe fun OsWinPresentXrgb(winId: I64, pixels: *U32, width: I32, height: I32, stridePixels: I32) -> I32
+
+@Extern("os_win_poll_event")
+unsafe fun OsWinPollEvent(winId: I64, outEvent: *WinEvent) -> I32
+
+@Extern("os_win_set_title")
+unsafe fun OsWinSetTitle(winId: I64, title: *U8, titleLen: USize) -> I32
+
+@Extern("os_win_destroy")
+unsafe fun OsWinDestroy(winId: I64) -> I32
+
+@Extern("lin_pal_sleep_ns")
+unsafe fun LinPalSleepNs(ns: I64)
+
+fun SetWinTitle(winId: I64, title: String) {
+	fixed (title) {
+		_ = unsafe OsWinSetTitle(winId, title.AsPtr(), title.Len() as USize)
+	}
+}
+
+fun PresentFrame(winId: I64, s: ^Session, fb: List[U32]) -> Bool {
+	let w = s.width
+	let h = s.height
+	if w <= 0 || h <= 0 {
+		return false
+	}
+	let total = w * h
+	for fb.Len() < total {
+		fb.Push(BG_COLOR)
+	}
+	let b = s.board
+	let src = machine.Pixels(b)
+	let v = Fit(s)
+	fixed (fb) {
+		let dst = fb.AsPtr()
+		for i in 0..total {
+			dst[i] = BG_COLOR
+		}
+		if src as I64 != 0 && v.w > 0 && v.h > 0 {
+			let srcW = machine.Width(b)
+			let srcH = machine.Height(b)
+			let srcPitch = machine.Stride(b)
+			if srcW == v.w && srcH == v.h {
+				for y in 0..v.h {
+					let srcRow = (src + y * srcPitch) as *U32
+					let dstRow = dst + (v.y + y) * w + v.x
+					for x in 0..v.w {
+						dstRow[x] = srcRow[x] & 0x00FFFFFFu32
+					}
+				}
+			} else {
+				for y in 0..v.h {
+					let srcRow = (src + y * srcH / v.h * srcPitch) as *U32
+					let dstRow = dst + (v.y + y) * w + v.x
+					for x in 0..v.w {
+						dstRow[x] = srcRow[x * srcW / v.w] & 0x00FFFFFFu32
+					}
+				}
+			}
+		}
+		let rc = unsafe OsWinPresentXrgb(winId, dst, w as I32, h as I32, w as I32)
+		return rc == 0i32
+	}
+}
+
+fun ChooseWindowSize() -> WinSize {
+	var winW: I64 = 1024
+	var winH: I64 = 600
+	var scr = ScreenInfo{ width: 0u32; height: 0u32; stridePixels: 0u32; pixelFormat: 0u32 }
+	if unsafe OsWinGetScreenInfo(&scr) == 0i32 && scr.width > 40u32 && scr.height > 80u32 {
+		let maxW = (scr.width as I64) - 40
+		let maxH = (scr.height as I64) - 80
+		if winW > maxW || winH > maxH {
+			if maxW * winH > maxH * winW {
+				winW = maxH * winW / winH
+				winH = maxH
+			} else {
+				winH = maxW * winH / winW
+				winW = maxW
+			}
+		}
+		if winW < 160 { winW = 160 }
+		if winH < 120 { winH = 120 }
+	}
+	WinSize{ w: winW; h: winH }
+}
+
+fun HandleKeyDown(winId: I64, s: ^Session, ev: *WinEvent) -> Bool {
+	let code = (*ev).code
+	let ch = (*ev).ch
+	if code == KEY_ESC || ch == 27u32 {
+		return true
+	}
+	if code == KEY_F5 {
+		Reset(s)
+		SetWinTitle(winId, Caption(s))
+	} else if code == KEY_F9 {
+		s.paused = !s.paused
+		SetWinTitle(winId, Caption(s))
+	} else if code == KEY_F10 {
+		Step(s)
+		SetWinTitle(winId, Caption(s))
+	} else if code == KEY_ARROW_UP {
+		Input(s.board, "\x1B[A")
+	} else if code == KEY_ARROW_DOWN {
+		Input(s.board, "\x1B[B")
+	} else if code == KEY_ARROW_RIGHT {
+		Input(s.board, "\x1B[C")
+	} else if code == KEY_ARROW_LEFT {
+		Input(s.board, "\x1B[D")
+	} else if ch != 0u32 && ch < 128u32 {
+		machine.Send(s.board, ch as U8)
+	}
+	false
+}
+
+fun Window(o: ^Options, b: ^machine.Board, raw: String) -> I64 {
+	let size = ChooseWindowSize()
+	let winW = size.w
+	let winH = size.h
+	let title = o.title
+	var winId: I64 = -1
+	fixed (title) {
+		winId = unsafe OsWinCreate(title.AsPtr(), title.Len() as USize, winW as I32, winH as I32)
+	}
+	if winId < 1 {
+		Println("rv32: os_win_create failed, try --headless or --ppm")
+		return 8
+	}
+	defer {
+		_ = unsafe OsWinDestroy(winId)
+	}
+
+	let s = box Session{
+		board: b
+		data: raw
+		opt: o
+		width: winW
+		height: winH
+	}
+	var fb: List[U32] = []
+	let fbPixels = winW * winH
+	for fb.Len() < fbPixels {
+		fb.Push(BG_COLOR)
+	}
+
+	if o.smoke {
+		let status = Batch(o, b)
+		if status != 0 { return status }
+		if !PresentFrame(winId, s, fb) {
+			Println("rv32: os_win_present_xrgb failed")
+			return 8
+		}
+		Println("Custom: XRGB8888 present OK")
+		return 0
+	}
+
+	_ = PresentFrame(winId, s, fb)
+
+	var ev = WinEvent{
+		kind: 0u32
+		code: 0u32
+		ch: 0u32
+		mods: 0u32
+		x: 0i32
+		y: 0i32
+		reserved0: 0u32
+		reserved1: 0u32
+	}
+
+	for true {
+		var dirty = false
+		var drained = 0
+		for drained < 32 {
+			let got = unsafe OsWinPollEvent(winId, &ev)
+			if got <= 0i32 { break }
+			drained += 1
+			if ev.kind == WIN_EVT_CLOSE {
+				return 0
+			} else if ev.kind == WIN_EVT_KEY_DOWN {
+				if HandleKeyDown(winId, s, &ev) {
+					return 0
+				}
+				dirty = true
+			} else if ev.kind == WIN_EVT_MOUSE_DOWN && ev.code == 1u32 {
+				Click(s, ev.x as I64, ev.y as I64)
+			}
+		}
+
+		let pumped = Pump(s)
+		if pumped || dirty {
+			if b.frames > 0 && !PresentFrame(winId, s, fb) {
+				Println("rv32: os_win_present_xrgb failed")
+				return 8
+			}
+		}
+		if b.status == machine.FAULT || b.status == machine.EXIT {
+			return if b.code == 0 { 0 } else { 7 }
+		}
+		if !pumped {
+			unsafe LinPalSleepNs(IDLE_SLEEP_NS)
+		}
+	}
+	0
+}
